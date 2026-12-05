@@ -1,4 +1,5 @@
 import base64
+import hashlib
 import json
 import unittest
 from unittest.mock import patch
@@ -82,6 +83,23 @@ class MCPTests(unittest.TestCase):
         answer = self.content(self.call('ask_question', {'text': '你好'}))
         self.assertTrue(answer['speech'])
         self.assertNotIn(PROVIDER, json.dumps(answer))
+
+    def test_anonymous_web_request_cannot_cancel_a_predictable_mcp_session(self):
+        original = self.runner.infer_image
+        def unseen(*args, **kwargs):
+            result = original(*args, **kwargs)
+            result.parsed['target_visible'] = False
+            return result
+        self.runner.infer_image = unseen
+        answer = self.content(self.call('analyze_image', {
+            'image_base64': base64.b64encode(b'fake-jpeg').decode(),
+            'spoken_text': '帮我找可乐', 'session_id': 'shared'}))
+        actual = answer['task']['session_id']
+        guessed = hashlib.sha256(json.dumps(['mcp', 'alice', 'shared'], ensure_ascii=False).encode()).hexdigest()
+        response = self.client.post('/task/cancel', data={'session_id': guessed})
+        self.assertEqual(response.status_code, 200)
+        self.assertFalse(self.store.get(actual).done)
+        self.assertIn('可乐', self.store.get(actual).main_task)
 
     def test_invalid_and_oversized_images_return_tool_errors(self):
         for image in ('!!!', base64.b64encode(b'x' * 17).decode()):

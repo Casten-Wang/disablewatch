@@ -43,6 +43,8 @@ python server.py --host 127.0.0.1 --port 8000
 
 ## 可用工具
 
+MCP 会话编号用调用者独立令牌参与 HMAC 计算。匿名网页请求不能只根据调用者名字和会话名称推算编号，从而覆盖或取消 MCP 任务。更换调用者令牌会开始新的会话。
+
 | 工具 | 输入与用途 |
 |---|---|
 | `analyze_image` | 必填 `image_base64`（不含 data URL 前缀）；可选 `spoken_text`、`session_id`、`mime_type`、`mode`、`tof_mm`。复用 `/infer` 的寻找、方向、播报及丢帧规则。图片格式为 JPEG、PNG 或 WEBP，沿用上传上限。 |

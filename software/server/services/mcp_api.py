@@ -106,7 +106,9 @@ def install_mcp(app, runner, upload_limit: int) -> None:
         if not client:
             raise ToolError("MCP client identity is missing")
         value = json.dumps(["mcp", client, str(supplied or "default")[:128]], ensure_ascii=False)
-        return hashlib.sha256(value.encode()).hexdigest()
+        # Public web routes also accept session IDs. Keep MCP IDs unguessable
+        # without this caller's independent credential.
+        return hmac.new(tokens[client].encode(), value.encode(), hashlib.sha256).hexdigest()
 
     async def call_api(path, *, data, files=None):
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://localhost") as client:
