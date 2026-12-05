@@ -1,45 +1,118 @@
-const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const path = require('node:path');
-const vm = require('node:vm');
-const {test} = require('node:test');
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const vm = require("node:vm");
+const { test } = require("node:test");
 
-test('recognition restart sends an identical new phrase once', async () => {
-  const handlers = {};
-  const sent = [];
-  const timers = new Map();
-  let timerId = 0;
-  let recognition;
-  const element = {classList: {add() {}, remove() {}},
-    addEventListener(name, fn) {handlers[name] = fn;}};
-  class Recognition {
-    constructor() {recognition = this;}
-    start() {}
-    stop() {}
-  }
-  const context = {
-    document: {getElementById() {return element;}},
-    window: {SpeechRecognition: Recognition,
-      setTimeout(fn) {timers.set(++timerId, fn); return timerId;},
-      clearTimeout(id) {timers.delete(id);}},
-    setInterval() {},
-    fetch: async (url, opts) => {
-      if (url === '/say') sent.push(JSON.parse(opts.body).spoken_text);
-      return {ok: true, json: async () => ({seq: 0})};
+const source = fs.readFileSync(path.join(__dirname, "../app/src/main/assets/speaker/speaker.js"), "utf8");
+const tick = () => new Promise(setImmediate);
+
+function openSpeaker({ waitForPermission = false, failPrecise = false } = {}) {
+  const elements = new Map();
+  const requests = [];
+  const spoken = [];
+  let grantPermission;
+  let tracksStopped = 0;
+  const element = () => ({
+    attributes: new Map(), handlers: new Map(), checked: true, hidden: true, textContent: "",
+    addEventListener(type, handler) { this.handlers.set(type, handler); },
+    emit(type, event = {}) { this.handlers.get(type)?.(event); },
+    setAttribute(name, value) { this.attributes.set(name, value); },
+    removeAttribute(name) { this.attributes.delete(name); },
+    setPointerCapture() {},
+    contains(node) { return node === this; },
+  });
+  const document = Object.assign(element(), {
+    hidden: false,
+    querySelector(key) {
+      if (!elements.has(key)) elements.set(key, element());
+      return elements.get(key);
     },
+    elementFromPoint() { return elements.get("#talk-btn"); },
+  });
+  class MediaRecorder {
+    constructor() { this.mimeType = "audio/webm"; }
+    start() { this.state = "recording"; }
+    stop() {
+      this.state = "inactive";
+      this.ondataavailable({ data: new Blob(["audio"]) });
+      this.onstop();
+    }
+  }
+  class AudioContext {
+    decodeAudioData() { return Promise.resolve({ duration: 1 }); }
+    close() { return Promise.resolve(); }
+  }
+  class OfflineAudioContext {
+    createBufferSource() { return { connect() {}, start() {} }; }
+    startRendering() { return Promise.resolve({ getChannelData: () => new Float32Array(16) }); }
+  }
+  const window = Object.assign(element(), {
+    MediaRecorder,
+    speechSynthesis: { cancel() {}, speak({ text }) { spoken.push(text); } },
+  });
+  const stream = { getTracks: () => [{ stop() { tracksStopped++; } }] };
+  const navigator = { mediaDevices: { getUserMedia: () => waitForPermission
+    ? new Promise((resolve) => { grantPermission = () => resolve(stream); })
+    : Promise.resolve(stream) } };
+  const fetch = async (url, options) => {
+    requests.push({ url, options });
+    if (url === "/preview") return { status: 204, ok: true };
+    if (url === "/speech") return { ok: true, json: async () => ({ seq: 0 }) };
+    if (url === "/transcribe") return { ok: true, json: async () => ({ text: "找可乐" }) };
+    assert.equal(url, "/precise");
+    return failPrecise
+      ? { ok: false, json: async () => ({ error: "还没有新的眼镜画面" }) }
+      : { ok: true, json: async () => ({ seq: 1, mode: "precise", speech: "正在帮你找可乐。" }) };
   };
-  vm.runInNewContext(fs.readFileSync(path.join(__dirname,
-    '../app/src/main/assets/speaker/speaker.js'), 'utf8'), context);
-  const flush = () => {
-    const pending = [...timers.values()]; timers.clear();
-    pending.forEach(fn => fn());
-  };
-  handlers.pointerdown({preventDefault() {}});
-  recognition.onresult({results: [[{transcript: '找可乐'}]]});
-  flush();
-  recognition.onend();
-  recognition.onresult({results: [[{transcript: '找可乐'}]]});
-  flush();
-  handlers.pointerup();
-  assert.deepEqual(sent, ['找可乐', '找可乐']);
+  vm.runInNewContext(source, {
+    window, document, fetch, navigator, MediaRecorder, AudioContext, OfflineAudioContext, Blob,
+    URL, AbortSignal, SpeechSynthesisUtterance: class { constructor(text) { this.text = text; } },
+    localStorage: { getItem: () => null, setItem() {} }, setTimeout: () => 1, clearTimeout() {},
+  });
+  return { elements, requests, spoken, grant: () => grantPermission(), tracksStopped: () => tracksStopped };
+}
+
+test("holding twice submits the same phrase on two independent recordings", async () => {
+  const { elements, requests, spoken, tracksStopped } = openSpeaker();
+  const talk = elements.get("#talk-btn");
+  for (let i = 0; i < 2; i++) {
+    talk.emit("pointerdown", { button: 0, isPrimary: true, pointerId: i });
+    await tick();
+    assert.equal(talk.attributes.get("aria-pressed"), "true");
+    talk.emit("pointerup", { pointerId: i });
+    await tick();
+  }
+  assert.equal(tracksStopped(), 2);
+  const uploads = requests.filter(({ url }) => url === "/transcribe");
+  assert.equal(uploads.length, 2);
+  assert.equal(uploads[0].options.body.type, "audio/wav");
+  assert.equal(Buffer.from(await uploads[0].options.body.arrayBuffer()).subarray(0, 4).toString(), "RIFF");
+  const precise = requests.filter(({ url }) => url === "/precise");
+  assert.deepEqual(precise.map(({ options }) => JSON.parse(options.body).spoken_text), ["找可乐", "找可乐"]);
+  assert.equal(precise[0].options.headers["X-Seenext-Web"], "1");
+  assert.equal(spoken.length, 2);
+});
+
+test("releasing before microphone permission resolves stops the late stream without uploading", async () => {
+  const { elements, requests, grant, tracksStopped } = openSpeaker({ waitForPermission: true });
+  const talk = elements.get("#talk-btn");
+  talk.emit("pointerdown", { button: 0, isPrimary: true, pointerId: 1 });
+  talk.emit("pointerup", { pointerId: 1 });
+  grant();
+  await tick();
+  assert.equal(talk.attributes.get("aria-pressed"), "false");
+  assert.equal(tracksStopped(), 1);
+  assert.equal(requests.some(({ url }) => url === "/transcribe"), false);
+});
+
+test("precise search reports missing fresh frames and resets the busy state", async () => {
+  const { elements, requests, spoken } = openSpeaker({ failPrecise: true });
+  const button = elements.get("#precise-btn");
+  button.emit("click");
+  assert.equal(button.attributes.get("aria-busy"), "true");
+  await tick();
+  assert.equal(button.attributes.has("aria-busy"), false);
+  assert.equal(spoken.at(-1), "还没有新的眼镜画面");
+  assert.equal(requests.find(({ url }) => url === "/precise").options.body, undefined);
 });
