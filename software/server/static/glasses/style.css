@@ -259,6 +259,7 @@ body.mode-voice .phone-screen .mode-badge {
 }
 
 .phone-screen .preview {
+  pointer-events: none;
   position: absolute;
   inset: 0;
   width: 100%;
@@ -272,6 +273,7 @@ body.mode-voice .phone-screen .mode-badge {
 }
 
 .phone-screen .camera-placeholder {
+  z-index: 2;
   position: absolute;
   inset: 0;
   width: 100%;
@@ -290,6 +292,18 @@ body.mode-voice .phone-screen .mode-badge {
 }
 
 .preview.is-live + .camera-placeholder {
+  display: none;
+}
+
+.camera-wrap .gesture-surface {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  background: transparent;
+  touch-action: none;
+}
+
+.preview.is-live ~ .camera-placeholder {
   display: none;
 }
 

@@ -303,6 +303,7 @@ class ModelGateway:
         prompt: str,
         profile_name: str = "",
         model_override: str = "",
+        max_tokens: int = 0,
     ) -> RemoteModelResponse:
         selected = profile_name.strip() or self.default_profile
         profile = self.profiles.get(selected)
@@ -310,6 +311,14 @@ class ModelGateway:
             raise ModelConfigurationError(
                 f"未知模型配置 {selected!r}；可选项：{', '.join(self.profiles)}"
             )
+        if max_tokens > 0:
+            budget = min(profile.max_tokens, max_tokens)
+            extra = dict(profile.extra_body)
+            for key in ("max_tokens", "max_completion_tokens"):
+                if key in extra:
+                    extra[key] = budget
+            profile = replace(profile, max_tokens=budget, extra_body=extra,
+                              timeout=min(profile.timeout, 12) if max_tokens <= 320 else profile.timeout)
         return self.client.complete(profile, image_path, prompt, model_override=model_override)
 
     def public_profiles(self) -> Dict[str, Dict[str, Any]]:

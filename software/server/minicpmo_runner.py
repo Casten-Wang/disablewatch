@@ -316,12 +316,16 @@ class MiniCPMOAccessibilityRunner:
                 prompt=prompt,
                 profile_name=model_profile,
                 model_override=model_override,
+                max_tokens=320 if mode == "watch" else (512 if mode == "live" else 0),
             )
             self.last_profile = remote.profile
             self.last_model = remote.model
             raw_answer = remote.text
             parsed_raw = try_parse_json(raw_answer)
             parsed = normalize_result(parsed_raw) if parsed_raw else None
+            if mode == "watch" and parsed and any(term in str(parsed.get("speech") or "") for term in ("一句不超过", "字段说明", "填写实际观察")):
+                parsed.update(speech="画面不清楚，先停下确认。", action="画面不清楚，先停下确认。",
+                              direction="未确定", confidence="low", risk_level="high", target_visible=False)
             if parsed:
                 parsed = apply_distance_band(parsed, distance_band)
             answer = json.dumps(parsed, ensure_ascii=False) if parsed else raw_answer

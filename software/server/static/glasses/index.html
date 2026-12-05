@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <meta name="theme-color" content="#070b14" />
     <title>看见下一步 · 手机</title>
-    <link rel="stylesheet" href="./style.css" />
+    <link rel="stylesheet" href="./style.css?v=24" />
   </head>
   <body class="phone-site mode-idle">
     <main class="site">
@@ -19,6 +19,7 @@
           </header>
           <div class="camera-wrap">
             <video id="preview" class="preview" playsinline autoplay muted></video>
+            <div class="gesture-surface" aria-hidden="true"></div>
             <button id="open-camera" class="camera-placeholder" type="button">上滑开始视觉识别</button>
           </div>
           <section class="panel">
@@ -29,7 +30,7 @@
             <p id="meta" class="meta-line"></p>
             <p id="mic-line" class="mic-line">语音待命（上滑开启后可用）</p>
             <button id="reconnect-mic" class="mic-retry" type="button" hidden>重连麦克风</button>
-            <p class="gesture-hint">上滑：开启 / 精确确认 · 下滑：关闭 · 左滑按住：说话 · 右滑：不找了</p>
+            <p class="gesture-hint">上滑：开启 / 精确确认 · 下滑：关闭 · 左滑：说话 · 右滑：不找了</p>
             <button id="talk-btn" class="voice-btn" type="button">点一下说话</button>
           </section>
           <button id="open-settings" class="ghost" type="button">连接设置</button>
@@ -46,6 +47,6 @@
         </div>
       </div>
     </main>
-    <script src="./app.js?v=23"></script>
+    <script src="./app.js?v=24"></script>
   </body>
 </html>
