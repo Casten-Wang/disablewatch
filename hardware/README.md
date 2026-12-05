@@ -18,6 +18,7 @@
 相关代码在 `software/`：
 
 - 手机接收 WiFi 图并调用网关：`software/android/`
+- 测试页（本机摄像头调试，以及 `/frame`、`/tof` 的反馈）：`http://127.0.0.1:8000/bench/`
 - 旧的本机摄像头演示：`software/server/static/glasses/`
 - 打开旧演示：`http://127.0.0.1:8000/glasses/` 或 `https://watchapi.divesee.com/glasses/`
 - 造型展示：`http://127.0.0.1:8000/glasses/look.html`

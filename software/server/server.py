@@ -8,7 +8,7 @@ from typing import Dict, Optional
 
 from fastapi import FastAPI, File, Form, Header, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import RedirectResponse, Response
+from fastapi.responses import JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from minicpmo_runner import (
@@ -18,6 +18,7 @@ from minicpmo_runner import (
     sanitize_guidance,
 )
 from services.asr import ASRHandler
+from services.bench_chain import ChainDesk
 from services.chat_turns import ChatTurnStore
 from services.collab import CONFLICT_LINE, route_name, speak_this_turn
 from services.detail import detail_topic
@@ -55,6 +56,7 @@ TURN_CLOCK: Dict[str, int] = {}
 TASK_STORE: Optional[TaskMemoryStore] = None
 GLASSES_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static", "glasses")
 PHONE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static", "phone")
+BENCH_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static", "bench")
 
 
 def _header_token(x_app_token: str, authorization: str) -> str:
@@ -119,6 +121,7 @@ def create_app(
     memory_store = task_store or _build_task_store()
     long_term = long_memory if long_memory is not None else build_long_memory()
     chat_turns = ChatTurnStore()
+    chain = ChainDesk()
 
     def verify_token(x_app_token: str = "", authorization: str = "") -> str:
         incoming = _header_token(x_app_token, authorization)
@@ -140,7 +143,31 @@ def create_app(
             "model_gateway": runner.status(),
             "asr_enabled": asr_service.enabled,
             "glasses_ui": os.path.isfile(os.path.join(GLASSES_DIR, "index.html")),
+            "bench_ui": os.path.isfile(os.path.join(BENCH_DIR, "index.html")),
         }
+
+    @app.post("/frame")
+    async def bench_frame(request: Request):
+        body = await request.body()
+        code, payload = chain.put_frame(body, request.headers.get("content-type", ""))
+        return JSONResponse(status_code=code, content=payload)
+
+    @app.post("/tof")
+    async def bench_tof(request: Request):
+        body = await request.body()
+        code, payload = chain.put_tof(body)
+        return JSONResponse(status_code=code, content=payload)
+
+    @app.get("/status")
+    def bench_status():
+        return chain.status()
+
+    @app.get("/frame.jpg")
+    def bench_latest_frame():
+        jpeg = chain.latest_jpeg()
+        if not jpeg:
+            return JSONResponse(status_code=404, content={"error": "还没看到画面"})
+        return Response(content=jpeg, media_type="image/jpeg")
 
     @app.get("/models")
     def models(
@@ -638,6 +665,14 @@ def create_app(
             return RedirectResponse(url="/phone/", status_code=307)
 
         app.mount("/phone", StaticFiles(directory=PHONE_DIR, html=True), name="phone")
+
+    if os.path.isdir(BENCH_DIR):
+
+        @app.get("/bench", include_in_schema=False)
+        def bench_entry():
+            return RedirectResponse(url="/bench/", status_code=307)
+
+        app.mount("/bench", StaticFiles(directory=BENCH_DIR, html=True), name="bench")
 
     return app
 
