@@ -18,7 +18,7 @@
     talkBtn: document.getElementById("talk-btn"),
     preciseBtn: document.getElementById("precise-btn"),
     stopBtn: document.getElementById("stop-btn"),
-    apiInput: document.getElementById("api-input"),
+    apiInput: null,
     tokenInput: document.getElementById("token-input"),
     saveSettings: document.getElementById("save-settings"),
     closeSettings: document.getElementById("close-settings"),
@@ -212,12 +212,17 @@
   }
 
   function apiUrl(path) {
-    const base = settings().apiBaseUrl || location.origin;
-    return `${base}${path}`;
+    return path.charAt(0) === "/" ? path : `/${path}`;
+  }
+
+  function pageToken() {
+    const saved = (localStorage.getItem("glassesToken") || "").trim();
+    if (saved) return saved;
+    return String(window.__GLASSES_LOCAL_TOKEN || "").trim();
   }
 
   function headers(extra) {
-    const token = settings().appToken;
+    const token = pageToken();
     const next = extra ? Object.assign({}, extra) : {};
     if (token) {
       next["X-App-Token"] = token;
@@ -961,8 +966,8 @@
   }
 
   function openSettings(fromGate) {
-    els.apiInput.value = storedApi();
-    els.tokenInput.value = settings().appToken;
+    if (els.apiInput) els.apiInput.value = "";
+    els.tokenInput.value = pageToken();
     els.settings.dataset.fromGate = fromGate ? "1" : "0";
     els.settings.classList.remove("hidden");
     els.tokenInput.focus();
@@ -974,9 +979,8 @@
   }
 
   function saveSettings() {
-    const api = els.apiInput.value.trim().replace(/\/$/, "");
-    localStorage.setItem("glassesApi", api);
-    localStorage.setItem("glassesApiChosen", api ? "1" : "0");
+    localStorage.removeItem("glassesApi");
+    localStorage.setItem("glassesApiChosen", "0");
     localStorage.setItem("glassesToken", els.tokenInput.value.trim());
     closeSettings(true);
   }

@@ -665,6 +665,15 @@ def create_app(
 
     if os.path.isdir(GLASSES_DIR):
 
+        @app.get("/glasses/boot.js", include_in_schema=False)
+        def glasses_boot():
+            body = "window.__GLASSES_LOCAL_TOKEN=" + json.dumps(required_token) + ";\n"
+            return Response(
+                content=body,
+                media_type="application/javascript",
+                headers={"Cache-Control": "no-store"},
+            )
+
         @app.get("/", include_in_schema=False)
         def root_entry():
             return RedirectResponse(url="/glasses/", status_code=307)

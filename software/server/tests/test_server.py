@@ -118,6 +118,14 @@ class ServerMiniProgramTests(unittest.TestCase):
         )
         self.assertEqual(response.status_code, 413)
 
+    def test_glasses_boot_script_uses_this_sites_token(self):
+        script = self.client.get("/glasses/boot.js")
+        self.assertEqual(script.status_code, 200)
+        self.assertIn("javascript", script.headers.get("content-type", ""))
+        self.assertIn('window.__GLASSES_LOCAL_TOKEN="secret"', script.text)
+        page = self.client.get("/glasses/")
+        self.assertNotIn("secret", page.text)
+
     def test_glasses_page_is_served(self):
         page = self.client.get("/glasses/")
         self.assertEqual(page.status_code, 200)
