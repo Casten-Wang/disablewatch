@@ -7,7 +7,7 @@ object FrameRules {
     const val FORWARD = "forward"
 
     fun frameAction(busy: Boolean, hasSpoken: Boolean, cameraOn: Boolean): String {
-        if (busy) return DROP
+        if (busy && !hasSpoken) return DROP
         if (hasSpoken || cameraOn) return FORWARD
         return STORE
     }

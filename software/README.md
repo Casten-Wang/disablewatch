@@ -3,7 +3,7 @@
 | 路径 | 内容 |
 |---|---|
 | [miniprogram/](miniprogram) | 微信小程序。开发者工具打开这个目录。仍用手机自己的摄像头 |
-| [android/](android/README.md) | 手机本地程序。WiFi 摄像头把图送到这里，再调用网关，短句回眼镜 |
+| [android/](android/README.md) | 手机本地程序。眼镜把画面送到这里，人在手机网页上说话和听，再交给云端识别 |
 | [server/](server/README.md) | 识别网关。`/glasses/` 仍是本机摄像头演示 |
 | [DEPLOY.md](DEPLOY.md) | 部署 |
 | [docs/看见下一步_软件技术文档_v1.7.md](docs/看见下一步_软件技术文档_v1.7.md) | 软件技术文档 v1.7 |

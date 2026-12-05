@@ -45,23 +45,30 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_marginTop="12dp"
-        android:text="照片和距离留在这台平板。说话后直接问小米。" />
+        android:text="眼镜只送画面。在这台手机的网页上说话和听。" />
+
+    <EditText
+        android:id="@+id/cloud"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="16dp"
+        android:hint="云端地址，例如 http://192.168.1.8:8000"
+        android:inputType="textUri" />
 
     <EditText
         android:id="@+id/gateway"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="16dp"
-        android:hint="小米密钥"
+        android:layout_marginTop="8dp"
+        android:hint="小米密钥，没填云端时备用"
         android:inputType="textPassword" />
 
     <EditText
         android:id="@+id/token"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:hint="使用口令"
-        android:inputType="textPassword"
-        android:visibility="gone" />
+        android:hint="云端口令"
+        android:inputType="textPassword" />
 
     <Button
         android:id="@+id/toggle"

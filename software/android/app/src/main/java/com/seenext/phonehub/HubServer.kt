@@ -16,6 +16,8 @@ class HubServer(
     private val assets: AssetManager,
     private val apiKey: String,
     private val onStatus: (String) -> Unit,
+    private val cloudBase: String = "",
+    private val appToken: String = "",
 ) {
     private val running = AtomicBoolean(false)
     private val lock = Any()
@@ -24,7 +26,9 @@ class HubServer(
     private var tofMm = 0
     private var tofAt = 0L
     private var pendingSpoken = ""
-    private var busy = false
+    private val sessionId = java.util.UUID.randomUUID().toString()
+    private var inflight = 0
+    private var speak = true
     private var cameraOn = false
     private var seq = 0
     private var speech = ""
@@ -52,7 +56,7 @@ class HubServer(
         server = socket
         thread(name = "phone-hub") {
             try {
-                onStatus("正在等摄像头。眼镜打开 ${PhoneAddress.glassesPage()}")
+                onStatus("正在等画面。手机打开 ${PhoneAddress.glassesPage()} 说话和听。")
                 while (running.get()) {
                     val client = try {
                         socket.accept()
@@ -123,13 +127,13 @@ class HubServer(
         val jpeg = extractJpeg(body, contentType) ?: return text(400, "需要 JPEG")
         if (jpeg.size > MAX_JPEG_BYTES) return text(400, "图片太大")
         val action = synchronized(lock) {
-            val spoken = pendingSpoken
-            val decision = FrameRules.frameAction(busy, spoken.isNotEmpty(), cameraOn)
-            if (decision == FrameRules.DROP) return@synchronized FrameRules.DROP
             latest = jpeg
+            val spoken = pendingSpoken
+            val decision = FrameRules.frameAction(inflight > 0, spoken.isNotEmpty(), cameraOn)
+            if (decision == FrameRules.DROP) return@synchronized FrameRules.DROP
             if (decision == FrameRules.STORE) return@synchronized FrameRules.STORE
             pendingSpoken = ""
-            busy = true
+            inflight += 1
             val useMode = if (spoken.isNotEmpty()) "precise" else "live"
             thread(name = "hub-infer") { infer(jpeg, spoken, useMode) }
             FrameRules.FORWARD
@@ -149,18 +153,18 @@ class HubServer(
         }
         if (spoken.isEmpty()) return json(400, """{"error":"没听清"}""")
         val result = synchronized(lock) {
-            pendingSpoken = spoken
             val jpeg = latest
-            if (jpeg == null) return@synchronized "no-frame"
-            if (busy) return@synchronized "wait"
-            pendingSpoken = ""
-            busy = true
-            thread(name = "hub-infer") { infer(jpeg, spoken, "precise") }
-            "forward"
+            if (jpeg == null) {
+                pendingSpoken = spoken
+                "no-frame"
+            } else {
+                inflight += 1
+                thread(name = "hub-infer") { infer(jpeg, spoken, "precise") }
+                "forward"
+            }
         }
         return when (result) {
             "no-frame" -> json(409, """{"error":"还没看到画面"}""")
-            "wait" -> json(202, """{"status":"queued"}""")
             else -> json(202, """{"status":"forward"}""")
         }
     }
@@ -206,17 +210,21 @@ class HubServer(
             val task = root.optJSONObject("task")
             val sensors = root.optJSONObject("sensors")
             val nextSpeech = result?.optString("speech").orEmpty().ifEmpty { result?.optString("action").orEmpty() }
+            val allow = if (root.has("speak")) root.optBoolean("speak") else true
             val nextError = if (root.optString("status") == "error") root.optString("error") else ""
             synchronized(lock) {
+                speak = allow
+                if (root.optBoolean("state_current", true)) {
+                    decision = task?.optString("decision").orEmpty()
+                    mainTask = task?.optString("main_task").orEmpty()
+                    risk = result?.optString("risk_level").orEmpty()
+                    direction = result?.optString("direction").orEmpty()
+                    mode = useMode
+                    error = nextError
+                    if (sensors != null && sensors.has("camera")) cameraOn = sensors.optBoolean("camera")
+                }
                 seq += 1
-                speech = nextSpeech
-                decision = task?.optString("decision").orEmpty()
-                mainTask = task?.optString("main_task").orEmpty()
-                risk = result?.optString("risk_level").orEmpty()
-                direction = result?.optString("direction").orEmpty()
-                mode = useMode
-                error = nextError
-                if (sensors != null && sensors.has("camera")) cameraOn = sensors.optBoolean("camera")
+                if (allow && nextSpeech.isNotEmpty()) speech = nextSpeech
             }
             onStatus(if (nextError.isNotEmpty()) nextError else nextSpeech.ifEmpty { "这一帧没有要说的话" })
         } catch (error: Exception) {
@@ -231,12 +239,12 @@ class HubServer(
         } finally {
             var follow: Triple<ByteArray, String, String>? = null
             synchronized(lock) {
-                busy = false
+                inflight = (inflight - 1).coerceAtLeast(0)
                 val jpegNow = latest
                 val spokenNow = pendingSpoken
-                if (jpegNow != null && spokenNow.isNotEmpty()) {
+                if (inflight == 0 && jpegNow != null && spokenNow.isNotEmpty()) {
                     pendingSpoken = ""
-                    busy = true
+                    inflight += 1
                     follow = Triple(jpegNow, spokenNow, "precise")
                 }
             }
@@ -246,6 +254,9 @@ class HubServer(
     }
 
     private fun postInfer(jpeg: ByteArray, spoken: String, useMode: String): String {
+        if (cloudBase.startsWith("http")) {
+            return CloudGateway.post(cloudBase, appToken, jpeg, spoken, useMode, currentTofField(), sessionId)
+        }
         if (spoken.isEmpty()) return ""
         return Xiaomi.look(apiKey, jpeg, spoken, currentTofField())
     }
@@ -255,6 +266,7 @@ class HubServer(
             return JSONObject()
                 .put("seq", seq)
                 .put("mode", mode)
+                .put("speak", speak)
                 .put("speech", speech)
                 .put("decision", decision)
                 .put("main_task", mainTask)
@@ -280,7 +292,7 @@ class HubServer(
                 .put("tof_mm", if (tofMm <= 0) JSONObject.NULL else tofMm)
                 .put("tof_fresh", fresh.isNotEmpty())
                 .put("tof_age_ms", age)
-                .put("busy", busy)
+                .put("busy", inflight > 0)
                 .put("camera_on", cameraOn)
                 .put("speech", speech)
                 .toString()

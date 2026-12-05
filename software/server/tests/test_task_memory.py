@@ -65,7 +65,7 @@ class TaskReviseTests(unittest.TestCase):
         revision = revise_main_task(None, "可乐")
         self.assertEqual(revision.intent, "find_product")
         self.assertIn("可乐", revision.question)
-        self.assertIn("正在帮你找可乐", revision.question)
+        self.assertIn("从你左手边数第2个", revision.question)
 
     def test_find_question_asks_model_to_search(self):
         revision = revise_main_task(None, "帮我找雪碧")

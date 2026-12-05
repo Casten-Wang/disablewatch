@@ -22,7 +22,6 @@ object PhoneAddress {
     }
 
     fun glassesPage(): String {
-        val ip = ipv4()
-        return if (ip.isEmpty()) "http://本机:8788/" else "http://$ip:8788/"
+        return "http://localhost:8788/"
     }
 }
