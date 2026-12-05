@@ -278,9 +278,12 @@ class ModelGateway:
         self.client = OpenAICompatibleVisionClient()
 
     def complete_text(self, prompt: str, profile_name: str = "", timeout: int = 2) -> RemoteModelResponse:
-        selected = profile_name.strip() or self.default_profile
-        profile = replace(self.profiles[selected], timeout=max(1, int(timeout)), max_tokens=40)
-        return self.client.complete_text(profile, prompt)
+        if profile_name.strip():
+            profile = self.profiles[profile_name.strip()]
+        else:
+            profile = self._text_profile()
+        adjusted = replace(profile, timeout=max(1, int(timeout)), max_tokens=120)
+        return self.client.complete_text(adjusted, prompt)
 
     def complete_chat(self, prompt: str, *, web_search: bool = False, timeout: int = 20) -> RemoteModelResponse:
         """文字聊天。不传图片。天气和新闻强制走联网搜索。"""

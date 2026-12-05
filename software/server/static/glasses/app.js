@@ -1,13 +1,23 @@
 (function () {
   const LIVE_MS = 2500;
   const SPEAK_GAP_MS = 4000;
+  const SWIPE_THRESHOLD = 45;
+  const UP_COOLDOWN_MS = 600;
   const DEFAULT_QUESTION = "请判断当前是否安全，并告诉我目标在哪个方向。";
   const SAFETY = "朝前看，我说哪边、近不近。";
   const SILENCE_MS = 200;
+  const MODE_LABELS = {
+    idle: "待机",
+    vision: "视觉识别",
+    precise: "精确确认",
+    voice: "语音识别",
+  };
 
   const els = {
+    screen: document.getElementById("phone-screen"),
     header: document.getElementById("header"),
     status: document.getElementById("status"),
+    modeBadge: document.getElementById("mode-badge"),
     speech: document.getElementById("speech"),
     meta: document.getElementById("meta"),
     preview: document.getElementById("preview"),
@@ -25,12 +35,17 @@
   };
 
   const state = {
+    mode: "idle",
     running: false,
     inferring: false,
+    inflightCount: 0,
+    lastUpTransitionAt: 0,
     taskEpoch: 0,
+    mediaEpoch: 0,
     cancelling: false,
     recording: false,
     holding: false,
+    holdToRelease: false,
     holdToken: null,
     ending: false,
     stopTimer: null,
@@ -58,23 +73,23 @@
 
   dropUnchosenRemoteApi();
 
-  if (els.startBtn) els.startBtn.addEventListener("click", startAssist);
+  if (els.startBtn) els.startBtn.addEventListener("click", enterVisionMode);
   const openSettingsBtn = document.getElementById("open-settings");
   if (openSettingsBtn) openSettingsBtn.addEventListener("click", () => openSettings(false));
   if (els.gateSettings) els.gateSettings.addEventListener("click", () => openSettings(true));
   if (els.saveSettings) els.saveSettings.addEventListener("click", saveSettings);
   if (els.closeSettings) els.closeSettings.addEventListener("click", () => closeSettings(false));
-  if (els.preciseBtn) els.preciseBtn.addEventListener("click", () => captureAndInfer("precise"));
-  if (els.stopBtn) els.stopBtn.addEventListener("click", stopAssist);
+  if (els.preciseBtn) els.preciseBtn.addEventListener("click", runPreciseConfirm);
+  if (els.stopBtn) els.stopBtn.addEventListener("click", exitToIdle);
   const cancelTaskBtn = document.getElementById("cancel-task");
   if (cancelTaskBtn) cancelTaskBtn.addEventListener("click", cancelTask);
-  bindHold(els.talkBtn, beginTalk, endTalk);
-  if (els.header) bindLongPress(els.header, () => openSettings(false));
+  if (els.talkBtn) bindHold(els.talkBtn, beginTalk, endTalk);
+  bindScreenGestures(els.screen);
   document.addEventListener("keydown", onKeyDown);
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) {
       stopLiveTimer();
-    } else if (state.running && !state.recording) {
+    } else if (state.running && state.mode === "vision" && !state.recording) {
       startLiveTimer(true);
     }
   });
@@ -247,6 +262,19 @@
     if (risk === "high" || risk === "medium" || risk === "low") {
       document.body.classList.add(`risk-${risk}`);
     }
+  }
+
+  function setMode(nextMode) {
+    state.mode = nextMode;
+    document.body.classList.remove("mode-idle", "mode-vision", "mode-precise", "mode-voice");
+    document.body.classList.add(`mode-${nextMode}`);
+    if (els.modeBadge) {
+      els.modeBadge.textContent = MODE_LABELS[nextMode] || nextMode;
+    }
+  }
+
+  function hapticPulse(pattern) {
+    if (navigator.vibrate) navigator.vibrate(pattern);
   }
 
   function setStatus(text, speech) {
@@ -435,39 +463,185 @@
     if (window.speechSynthesis) window.speechSynthesis.cancel();
   }
 
-  async function startAssist() {
+  async function enterVisionMode(options) {
+    const announce = !options || options.announce !== false;
+    if (state.mode !== "idle" && state.running) return true;
+    state.lastUpTransitionAt = Date.now();
+    hapticPulse(40);
+    ensureAudioContext();
+    setMode("vision");
+    const epoch = state.mediaEpoch;
+    const opened = await openCamera({ announce });
+    if (epoch !== state.mediaEpoch) return false;
+    if (!opened) {
+      setMode("idle");
+      return false;
+    }
+    refreshHighlights();
+    await openMic({ announce: false });
+    if (epoch !== state.mediaEpoch) return false;
+    if (announce && !state.recording) {
+      await speak("开始视觉识别。");
+    }
+    if (state.running && state.mode === "vision" && !state.recording) {
+      startLiveTimer(false);
+    }
+    return true;
+  }
+
+  async function exitToIdle(options) {
+    const announce = !options || options.announce !== false;
+    state.taskEpoch += 1;
+    stopAssist();
+    setMode("idle");
+    hapticPulse(100);
+    setStatus("已关闭识别", "上滑开始视觉识别。");
+    setMicLine("语音待命（上滑开启后可用）", true);
+    if (announce) await speak("已关闭识别。");
+  }
+
+  async function runPreciseConfirm() {
+    if (state.mode !== "vision" || !state.running || state.recording) return;
+    if (Date.now() - state.lastUpTransitionAt < UP_COOLDOWN_MS) return;
+    state.lastUpTransitionAt = Date.now();
+    setMode("precise");
+    stopLiveTimer();
+    hapticPulse([35, 40, 35]);
+    setStatus("精确确认", "正在精确确认眼前画面。");
     try {
-      state.stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: { ideal: "environment" }, width: { ideal: 1280 }, height: { ideal: 720 } },
-        audio: true,
-      });
-    } catch (error) {
-      setStatus("无法打开摄像头", "请允许摄像头和麦克风后，再点开始。");
-      await speak("请允许摄像头和麦克风后，再点开始。");
-      return;
+      await captureAndInfer("precise");
+    } finally {
+      if (state.running && state.mode === "precise") {
+        setMode("vision");
+        state.holdLiveSpeech = Date.now() + 4000;
+        startLiveTimer(true);
+      }
     }
-    els.preview.srcObject = state.stream;
-    els.preview.classList.add("is-live");
-    if (els.gate) {
-      els.gate.classList.add("hidden");
-      els.gate.setAttribute("hidden", "");
-      els.gate.setAttribute("aria-hidden", "true");
+  }
+
+  function handleGestureSwipe(direction) {
+    if (direction === "up") {
+      if (state.mode === "idle") return enterVisionMode({ announce: true });
+      if (state.mode === "vision") return runPreciseConfirm();
+    } else if (direction === "down") {
+      if (state.mode === "vision" || state.mode === "precise") {
+        return exitToIdle({ announce: true });
+      }
     }
-    els.talkBtn.disabled = false;
-    if (els.preciseBtn) els.preciseBtn.disabled = false;
-    if (els.stopBtn) els.stopBtn.disabled = false;
-    state.running = true;
-    setStatus("正在看", SAFETY);
-    els.meta.textContent = "可以说要找什么";
-    await speak("开始看前方。可以说要找什么。");
-    startLiveTimer(false);
+    return null;
+  }
+
+  function bindScreenGestures(screen) {
+    if (!screen) return;
+    let active = null;
+    let wheelSumY = 0;
+    let wheelSumX = 0;
+    let wheelResetTimer = null;
+    let wheelCooldownUntil = 0;
+
+    const isBlockedControl = (target) =>
+      Boolean(
+        target &&
+          target.closest &&
+          target.closest("#talk-btn, #cancel-task, #reconnect-mic, input, textarea, [role='dialog']")
+      );
+
+    screen.addEventListener("pointerdown", (event) => {
+      if (event.button !== 0 && event.pointerType === "mouse") return;
+      if (isBlockedControl(event.target)) return;
+      active = {
+        pointerId: event.pointerId,
+        startX: event.clientX,
+        startY: event.clientY,
+        voiceActive: false,
+        handled: false,
+      };
+      try {
+        screen.setPointerCapture(event.pointerId);
+      } catch (error) {
+        /* 捕获失败时依赖 window pointerup 收尾 */
+      }
+    });
+
+    const onPointerMove = (event) => {
+      if (!active || active.pointerId !== event.pointerId || active.handled) return;
+      const dx = event.clientX - active.startX;
+      const dy = event.clientY - active.startY;
+      if (Math.abs(dx) > 6 || Math.abs(dy) > 6) {
+        if (event.cancelable) event.preventDefault();
+      }
+      if (!active.voiceActive && state.mode === "vision" && dx <= -SWIPE_THRESHOLD && Math.abs(dx) > Math.abs(dy) * 1.2) {
+        active.voiceActive = true;
+        active.handled = true;
+        setMode("voice");
+        hapticPulse(30);
+        ensureAudioContext();
+        beginTalk({ holdToRelease: true });
+      }
+    };
+
+    const finishGesture = (event) => {
+      if (!active || active.pointerId !== event.pointerId) return;
+      const current = active;
+      active = null;
+      if (current.voiceActive) {
+        endTalk(false);
+        return;
+      }
+      if (current.handled) return;
+      const dx = event.clientX - current.startX;
+      const dy = event.clientY - current.startY;
+      if (Math.abs(dy) >= SWIPE_THRESHOLD && Math.abs(dy) >= Math.abs(dx) * 1.1) {
+        handleGestureSwipe(dy < 0 ? "up" : "down");
+      }
+    };
+
+    const cancelGesture = (event) => {
+      if (!active || active.pointerId !== event.pointerId) return;
+      const wasVoice = active.voiceActive;
+      active = null;
+      if (wasVoice) endTalk(false);
+    };
+
+    screen.addEventListener("pointermove", onPointerMove);
+    screen.addEventListener("pointerup", finishGesture);
+    screen.addEventListener("pointercancel", cancelGesture);
+    window.addEventListener("pointermove", onPointerMove);
+    window.addEventListener("pointerup", finishGesture);
+    window.addEventListener("pointercancel", cancelGesture);
+
+    screen.addEventListener(
+      "wheel",
+      (event) => {
+        if (isBlockedControl(event.target)) return;
+        if (event.cancelable) event.preventDefault();
+        const now = Date.now();
+        if (now < wheelCooldownUntil) return;
+        wheelSumY += event.deltaY || 0;
+        wheelSumX += event.deltaX || 0;
+        if (wheelResetTimer) clearTimeout(wheelResetTimer);
+        wheelResetTimer = setTimeout(() => {
+          wheelSumY = 0;
+          wheelSumX = 0;
+        }, 180);
+        if (Math.abs(wheelSumY) >= 60 && Math.abs(wheelSumY) >= Math.abs(wheelSumX) * 1.2) {
+          const dir = wheelSumY > 0 ? "up" : "down";
+          wheelSumY = 0;
+          wheelSumX = 0;
+          wheelCooldownUntil = now + 800;
+          handleGestureSwipe(dir);
+        }
+      },
+      { passive: false }
+    );
   }
 
   function stopAssist() {
+    state.mediaEpoch += 1;
     state.running = false;
     stopLiveTimer();
     stopSpeak();
-    if (state.recording) endTalk(true);
+    if (state.recording || state.holding) endTalk(true);
     if (state.stream) {
       state.stream.getTracks().forEach((track) => track.stop());
       state.stream = null;
@@ -482,12 +656,12 @@
       els.gate.removeAttribute("aria-hidden");
     }
     setRiskClass("");
-    setStatus("已停下", "需要时再说开始看。");
+    setStatus("已关闭识别", "上滑开始视觉识别。");
   }
 
   function startLiveTimer(skipImmediate) {
     stopLiveTimer();
-    if (!state.running) return;
+    if (!state.running || state.mode !== "vision") return;
     if (!skipImmediate) captureAndInfer("live");
     state.timer = setInterval(() => captureAndInfer("live"), LIVE_MS);
   }
@@ -520,9 +694,10 @@
   async function captureAndInfer(mode, spokenText) {
     const spoken = spokenText || "";
     if (!state.running || state.recording || state.cancelling) return;
-    if (state.inferring && !(mode === "precise" && spoken)) return;
+    if (state.inferring && mode !== "precise") return;
     if (!els.preview.videoWidth) return;
-    state.inferring = true;
+    state.inflightCount += 1;
+    state.inferring = state.inflightCount > 0;
     const epoch = state.taskEpoch;
     const hunting = shortGoal(state.mainTask);
     if (mode === "precise") {
@@ -560,7 +735,8 @@
         await speak(message);
       }
     } finally {
-      state.inferring = false;
+      state.inflightCount = Math.max(0, state.inflightCount - 1);
+      state.inferring = state.inflightCount > 0;
     }
   }
 
@@ -648,9 +824,13 @@
     button.addEventListener("pointerdown", (event) => {
       if (event.button !== 0) return;
       event.preventDefault();
-      if (state.recording || state.holding) return;
+      if (state.recording) {
+        onEnd(false);
+        return;
+      }
+      if (state.holding) return;
       ensureAudioContext();
-      onStart();
+      onStart({ holdToRelease: false });
     });
     window.addEventListener("blur", () => {
       if (state.recording) onEnd(false);
@@ -659,42 +839,40 @@
 
   function releaseTalkButton() {
     state.tapToTalk = false;
+    if (!els.talkBtn) return;
     els.talkBtn.classList.remove("recording");
     els.talkBtn.textContent = "点一下说话";
   }
 
   function showListening() {
-    if (!state.recording) return;
+    if (!state.recording || !els.talkBtn) return;
     els.talkBtn.classList.add("recording");
-    els.talkBtn.textContent = "正在听";
-    setStatus("正在听你说话", "说完停一下，我来听。");
-  }
-
-  function bindLongPress(node, onLong) {
-    let timer = null;
-    node.addEventListener("pointerdown", () => {
-      timer = setTimeout(onLong, 800);
-    });
-    ["pointerup", "pointerleave", "pointercancel"].forEach((name) => {
-      node.addEventListener(name, () => {
-        if (timer) clearTimeout(timer);
-        timer = null;
-      });
-    });
+    els.talkBtn.textContent = state.holdToRelease ? "松开结束说话" : "正在听（再点结束）";
+    setStatus("正在听你说话", state.holdToRelease ? "松手后开始识别。" : "说完停一下或再点按钮结束。");
   }
 
   function onKeyDown(event) {
     if (event.repeat) return;
     if (event.code === "Space") {
       event.preventDefault();
-      if (state.recording || state.holding) return;
+      if (state.recording) {
+        endTalk(false);
+        return;
+      }
+      if (state.holding) return;
       ensureAudioContext();
       state.pressAt = Date.now();
-      beginTalk();
+      beginTalk({ holdToRelease: false });
+    } else if (event.code === "ArrowUp") {
+      event.preventDefault();
+      handleGestureSwipe("up");
+    } else if (event.code === "ArrowDown") {
+      event.preventDefault();
+      handleGestureSwipe("down");
     } else if (event.code === "Enter") {
-      captureAndInfer("precise");
+      runPreciseConfirm();
     } else if (event.code === "Escape") {
-      stopAssist();
+      exitToIdle({ announce: true });
     }
   }
 
@@ -710,6 +888,7 @@
   }
 
   async function openMic(options) {
+    const epoch = state.mediaEpoch;
     const announce = !options || options.announce !== false;
     if (micTrackLive()) {
       setMicLine("麦克风已连接", true);
@@ -718,6 +897,10 @@
     setMicLine("正在连接麦克风", false);
     try {
       const audioStream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+      if (epoch !== state.mediaEpoch) {
+        audioStream.getTracks().forEach((track) => track.stop());
+        return false;
+      }
       if (!state.stream) state.stream = audioStream;
       else audioStream.getAudioTracks().forEach((track) => state.stream.addTrack(track));
       setMicLine("麦克风已连接", true);
@@ -732,13 +915,15 @@
   }
 
   async function openCamera(options) {
+    const epoch = state.mediaEpoch;
     const announce = !options || options.announce !== false;
     const videoLive =
       state.stream && state.stream.getVideoTracks().some((track) => track.readyState === "live");
     if (state.running && videoLive) return true;
     setStatus("正在打开摄像头");
+    let videoStream;
     try {
-      state.stream = await navigator.mediaDevices.getUserMedia({
+      videoStream = await navigator.mediaDevices.getUserMedia({
         video: { facingMode: { ideal: "environment" }, width: { ideal: 1280 }, height: { ideal: 720 } },
         audio: false,
       });
@@ -749,6 +934,17 @@
       if (announce) await speak(message);
       return false;
     }
+    if (epoch !== state.mediaEpoch) {
+      videoStream.getTracks().forEach((track) => track.stop());
+      return false;
+    }
+    if (state.stream) {
+      state.stream.getVideoTracks().forEach((track) => track.stop());
+      state.stream.getAudioTracks().forEach((track) => {
+        if (track.readyState === "live") videoStream.addTrack(track);
+      });
+    }
+    state.stream = videoStream;
     els.preview.srcObject = state.stream;
     els.preview.muted = true;
     els.preview.classList.add("is-live");
@@ -757,40 +953,47 @@
     } catch (error) {
       /* 自动播放被拦住时，画面仍会在有帧之后显示。 */
     }
+    if (epoch !== state.mediaEpoch) return false;
     state.running = true;
-    els.talkBtn.disabled = false;
-    if (!state.recording) setStatus("摄像头已打开", "点一下，说要找什么。");
-    if (!state.recording && !state.timer) startLiveTimer(true);
+    if (els.talkBtn) els.talkBtn.disabled = false;
+    if (!state.recording) setStatus("摄像头已打开", "左滑按住说话，上滑精确确认，下滑关闭。");
     return true;
   }
 
-  async function beginTalk() {
+  async function beginTalk(options) {
     if (state.recording || state.holding) return;
     stopSpeak();
+    const holdToRelease = Boolean(options && options.holdToRelease);
     const token = {};
     state.holdToken = token;
     state.holding = true;
+    state.holdToRelease = holdToRelease;
     state.ending = false;
     const opened = await openCamera();
     if (state.holdToken !== token || !state.holding) {
-      if (opened && state.running && !state.timer) startLiveTimer(false);
+      if (opened && state.running && state.mode === "vision" && !state.timer) startLiveTimer(false);
       return;
     }
     if (!opened) {
       state.holding = false;
+      state.holdToRelease = false;
       state.holdToken = null;
+      if (state.mode === "voice") setMode("idle");
       return;
     }
+    setMode("voice");
     state.recording = true;
     state.pressAt = Date.now();
     stopLiveTimer();
     stopSpeak();
-    els.talkBtn.classList.add("recording");
     showListening();
-    if (!state.tapToTalk) setStatus("正在录音，请说话", "正在听你说要找什么。");
     if (!(await openMic({ announce: true }))) {
       state.recording = false;
+      state.holding = false;
+      state.holdToRelease = false;
+      state.holdToken = null;
       releaseTalkButton();
+      if (state.running) setMode("vision");
       await speak("我听不见，请允许用麦克风。");
       startLiveTimer(true);
       return;
@@ -811,14 +1014,18 @@
       state.mediaRecorder.start();
       setMicLine("正在收音", true);
       startBrowserSpeech();
-      startSilenceWatch(recordStream);
+      if (!holdToRelease) startSilenceWatch(recordStream);
       if (state.listenTimer) clearTimeout(state.listenTimer);
       state.listenTimer = setTimeout(() => {
         if (state.recording && !state.ending) endTalk(false);
       }, 20000);
     } catch (error) {
       state.recording = false;
+      state.holding = false;
+      state.holdToRelease = false;
+      state.holdToken = null;
       releaseTalkButton();
+      if (state.running) setMode("vision");
       await speak("我听不见，请允许用麦克风。");
       startLiveTimer(true);
     }
@@ -1056,6 +1263,7 @@
     state.ending = false;
     state.recording = false;
     state.holding = false;
+    state.holdToRelease = false;
     state.browserRec = null;
     stopSilenceWatch();
     if (state.listenTimer) {
@@ -1070,26 +1278,42 @@
     if (micTrackLive()) setMicLine("麦克风已连接", true);
     try {
       if (text === null) {
-        startLiveTimer(true);
+        if (state.running) {
+          setMode("vision");
+          startLiveTimer(true);
+        } else {
+          setMode("idle");
+        }
         return;
       }
       if (!text) {
         setStatus("没听清", "没听清，请再说一次。");
         await speak("没听清，请再说一次。");
-        startLiveTimer(true);
+        if (state.running) {
+          setMode("vision");
+          startLiveTimer(true);
+        } else {
+          setMode("idle");
+        }
         return;
       }
       showHeard(text);
-      setStatus(`听到：${text}`, `听到：${text}，正在帮你找`);
+      setStatus(`听到：${text}`, `听到：${text}，正在处理`);
       await captureAndInfer("precise", text);
       state.holdLiveSpeech = Date.now() + 4000;
-      startLiveTimer(true);
+      if (state.running) {
+        setMode("vision");
+        startLiveTimer(true);
+      } else {
+        setMode("idle");
+      }
     } finally {
       if (state.running && !state.recording) openMic({ announce: false });
     }
   }
 
   function openSettings(fromGate) {
+    if (!els.settings || !els.tokenInput) return;
     if (els.apiInput) els.apiInput.value = "";
     els.tokenInput.value = pageToken();
     els.settings.dataset.fromGate = fromGate ? "1" : "0";
@@ -1098,11 +1322,13 @@
   }
 
   function closeSettings(saved) {
+    if (!els.settings) return;
     els.settings.classList.add("hidden");
     if (saved) speak("设置好了。");
   }
 
   function saveSettings() {
+    if (!els.tokenInput) return;
     localStorage.removeItem("glassesApi");
     localStorage.setItem("glassesApiChosen", "0");
     localStorage.setItem("glassesToken", els.tokenInput.value.trim());
@@ -1125,15 +1351,15 @@
     });
   }
   const openCameraBtn = document.getElementById("open-camera");
-  if (openCameraBtn) openCameraBtn.addEventListener("click", () => openCamera({ announce: true }));
+  if (openCameraBtn) openCameraBtn.addEventListener("click", () => enterVisionMode({ announce: true }));
   const reconnectMicBtn = document.getElementById("reconnect-mic");
   if (reconnectMicBtn) reconnectMicBtn.addEventListener("click", () => openMic({ announce: true }));
   readStoredNotes();
-  refreshHighlights();
-  setInterval(refreshHighlights, 2000);
-  openCamera({ announce: false })
-    .then(() => openMic({ announce: false }))
-    .then(() => beginAssignedTask());
+  setMode("idle");
+  setStatus("已关闭识别", "上滑开始视觉识别。");
+  if (assignedTask()) {
+    enterVisionMode({ announce: false }).then(() => beginAssignedTask());
+  }
 
   function assignedTask() {
     const value = new URLSearchParams(location.search).get("task") || "";

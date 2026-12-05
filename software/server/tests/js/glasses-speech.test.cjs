@@ -4,6 +4,35 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 const path = require('node:path');
 
+test('monitor sends configured credentials for summary, events and image blobs', async () => {
+  const nodes = new Map();
+  const node = id => {
+    if (!nodes.has(id)) nodes.set(id, {value: '', classList: {toggle() {}},
+      addEventListener() {}, querySelectorAll: () => []});
+    return nodes.get(id);
+  };
+  const requests = [];
+  const html = fs.readFileSync(path.join(__dirname, '../../static/monitor/index.html'), 'utf8');
+  vm.runInNewContext(html.match(/<script>([\s\S]*?)<\/script>/)[1], {
+    document: {getElementById: node},
+    localStorage: {getItem: () => 'secret', setItem() {}},
+    URL: {createObjectURL: () => 'blob:preview', revokeObjectURL() {}},
+    setInterval() {},
+    fetch: async (url, options) => {
+      requests.push({url, options});
+      return {ok: options.headers['X-App-Token'] === 'secret', status: 200,
+        json: async () => url.includes('events')
+          ? {events: [{type: 'infer', status: 'ok', frame_id: 'f1'}]} : {},
+        blob: async () => new Blob(['frame'])};
+    },
+  });
+  await new Promise(setImmediate);
+  assert.equal(requests.length, 3);
+  assert.ok(requests.some(r => r.url === '/monitor/frame/f1'));
+  for (const request of requests) assert.equal(request.options.headers['X-App-Token'], 'secret');
+  assert.equal(node('frame-img').src, 'blob:preview');
+});
+
 function harness() {
   const timers = [];
   const nodes = new Map();
@@ -33,12 +62,52 @@ function harness() {
   };
   let source = fs.readFileSync(path.join(__dirname, '../../static/glasses/app.js'), 'utf8');
   // Disable only automatic page startup; exercise the original closure functions.
-  source = source.replace(/  readStoredNotes\(\);\r?\n  refreshHighlights\(\);[\s\S]*?\.then\(\(\) => beginAssignedTask\(\)\);/, '');
-  source = source.replace(/\}\)\(\);\s*$/, 'globalThis.api = {state, startBrowserSpeech, endTalk, cancelTask, captureAndInfer, handlePayload};})();');
+  source = source.replace(/  readStoredNotes\(\);\r?\n  setMode\("idle"\);[\s\S]*?if \(assignedTask\(\)\) \{[\s\S]*?\r?\n  \}/, '');
+  source = source.replace(/\}\)\(\);\s*$/, 'globalThis.api = {state, startBrowserSpeech, endTalk, cancelTask, captureAndInfer, handlePayload, enterVisionMode, exitToIdle, runPreciseConfirm, handleGestureSwipe, beginTalk, setMode};})();');
   vm.runInNewContext(source, context);
   return {...context.api, timers, node, setFetch: fn => {context.fetch = fn;}, stops: () => stops,
-    microphoneRequests: () => microphoneRequests, intervals: () => intervals};
+    microphoneRequests: () => microphoneRequests, intervals: () => intervals,
+    setGetUserMedia: fn => {context.navigator.mediaDevices.getUserMedia = fn;}};
 }
+
+test('closing while camera permission is pending stops the late stream', async () => {
+  const h = harness();
+  let resolveCamera;
+  h.setGetUserMedia(() => new Promise(resolve => {resolveCamera = resolve;}));
+  const starting = h.enterVisionMode({announce: false});
+  await h.exitToIdle({announce: false});
+  let stopped = 0;
+  resolveCamera({getTracks: () => [{stop() {stopped++;}}]});
+  await starting;
+  assert.equal(stopped, 1);
+  assert.equal(h.state.mode, 'idle');
+  assert.equal(h.state.running, false);
+  assert.equal(h.state.stream, null);
+  assert.equal(h.intervals(), 0);
+});
+
+test('closing while microphone permission is pending stops all late tracks', async () => {
+  const h = harness();
+  let resolveMic;
+  let stopped = 0;
+  h.state.stream = {
+    getVideoTracks: () => [{readyState: 'live'}],
+    getAudioTracks: () => [],
+    getTracks: () => [{stop() {stopped++;}}],
+  };
+  h.state.running = true;
+  h.setGetUserMedia(() => new Promise(resolve => {resolveMic = resolve;}));
+  const starting = h.enterVisionMode({announce: false});
+  await new Promise(setImmediate);
+  await h.exitToIdle({announce: false});
+  resolveMic({getTracks: () => [{stop() {stopped++;}}]});
+  await starting;
+  assert.equal(stopped, 2);
+  assert.equal(h.state.mode, 'idle');
+  assert.equal(h.state.running, false);
+  assert.equal(h.state.stream, null);
+  assert.equal(h.intervals(), 0);
+});
 
 test('restarting browser recognition preserves the earlier words', () => {
   const h = harness();
@@ -96,4 +165,50 @@ test('server-marked stale responses do not change the current goal', () => {
     result: {speech: '旧结果'}, task: {main_task: '帮我找可乐'}}, 'precise');
   assert.equal(h.state.mainTask, '帮我找入口');
   assert.equal(h.node('speech').textContent, '入口的新结果');
+});
+
+test('beginTalk resets holding when microphone acquisition fails', async () => {
+  const h = harness();
+  h.state.running = true;
+  h.state.mode = 'vision';
+  h.state.stream = {
+    getVideoTracks: () => [{readyState: 'live', stop() {}}],
+    getAudioTracks: () => [],
+    addTrack() {},
+  };
+  await h.beginTalk({holdToRelease: true});
+  assert.equal(h.state.holding, false);
+  assert.equal(h.state.recording, false);
+  assert.equal(h.state.mode, 'vision');
+});
+
+test('four-state gesture transitions follow idle <-> vision -> precise -> vision', async () => {
+  const h = harness();
+  let inferCount = 0;
+  h.setFetch(async url => {
+    if (url === '/infer') {
+      inferCount++;
+      return {ok: true, json: async () => ({status: 'ok', state_current: true, result: {speech: '正前方安全'}, task: {}})};
+    }
+    return {ok: false, json: async () => ({})};
+  });
+  h.navigator = undefined;
+  const preview = h.node('preview');
+  preview.videoWidth = 640;
+  preview.videoHeight = 480;
+  preview.play = async () => {};
+  // Inject a fake camera stream via state before entering vision or mock getUserMedia
+  h.state.running = false;
+  h.state.mode = 'idle';
+  // Test swipe up in vision triggers precise and returns to vision
+  h.state.running = true;
+  h.state.mode = 'vision';
+  h.state.lastUpTransitionAt = 0;
+  await h.handleGestureSwipe('up');
+  assert.equal(inferCount, 1);
+  assert.equal(h.state.mode, 'vision');
+  // Test swipe down returns to idle
+  await h.handleGestureSwipe('down');
+  assert.equal(h.state.mode, 'idle');
+  assert.equal(h.state.running, false);
 });

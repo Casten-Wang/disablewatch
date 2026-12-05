@@ -180,6 +180,22 @@ class ModelAPITests(unittest.TestCase):
         self.assertIn("api.siliconflow.cn", profile.base_url)
         self.assertIs(profile.extra_body.get("enable_thinking"), False)
 
+    def test_complete_text_uses_chat_profile_and_sufficient_tokens(self):
+        primary = ModelProfile(name="primary", base_url="https://vision.test/v1", model="vision", api_key="vision-key")
+        chat = ModelProfile(name="chat", base_url="https://chat.test/v1", model="chat-model", api_key="chat-key")
+        gateway = ModelGateway({"primary": primary, "chat": chat}, "primary")
+        captured = {}
+
+        def fake_urlopen(request, timeout):
+            captured["url"] = request.full_url
+            captured["payload"] = json.loads(request.data.decode("utf-8"))
+            return _FakeHTTPResponse({"choices": [{"message": {"content": "{\"kind\":\"chat\"}"}}]})
+
+        with patch("model_api.urllib.request.urlopen", side_effect=fake_urlopen):
+            gateway.complete_text("今天天气怎么样")
+        self.assertEqual(captured["url"], "https://chat.test/v1/chat/completions")
+        self.assertGreaterEqual(captured["payload"]["max_completion_tokens"], 120)
+
 
 if __name__ == "__main__":
     unittest.main()

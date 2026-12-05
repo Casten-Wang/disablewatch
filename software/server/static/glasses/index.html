@@ -7,44 +7,45 @@
     <title>看见下一步 · 手机</title>
     <link rel="stylesheet" href="./style.css" />
   </head>
-  <body class="phone-site">
+  <body class="phone-site mode-idle">
     <main class="site">
       <p class="site-brand">看见下一步</p>
       <div class="phone">
-        <div class="phone-screen">
+        <div id="phone-screen" class="phone-screen">
           <header id="header" class="status-bar">
             <span class="island" aria-hidden="true"></span>
-            <p id="status" class="status">正在打开摄像头</p>
-            <button id="open-settings" class="gear" type="button" aria-label="连接设置">设置</button>
+            <p id="status" class="status">已关闭识别</p>
+            <span id="mode-badge" class="mode-badge">待机</span>
           </header>
           <div class="camera-wrap">
             <video id="preview" class="preview" playsinline autoplay muted></video>
-            <button id="open-camera" class="camera-placeholder" type="button">打开摄像头</button>
+            <button id="open-camera" class="camera-placeholder" type="button">上滑开始视觉识别</button>
           </div>
           <section class="panel">
-            <p id="speech" class="speech" role="status" aria-live="assertive">点一下，说要找什么。</p>
+            <p id="speech" class="speech" role="status" aria-live="assertive">上滑开始视觉识别。</p>
             <p id="heard" class="heard"></p>
             <p id="memory-now" class="memory-now">正在找：还没有</p>
             <button id="cancel-task" class="cancel-task" type="button" hidden>不找了</button>
             <p id="meta" class="meta-line"></p>
-            <p id="mic-line" class="mic-line">正在连接麦克风</p>
-            <button id="reconnect-mic" class="mic-retry" type="button">重连麦克风</button>
+            <p id="mic-line" class="mic-line">语音待命（上滑开启后可用）</p>
+            <button id="reconnect-mic" class="mic-retry" type="button" hidden>重连麦克风</button>
+            <p class="gesture-hint">上滑：开启 / 精确确认 · 下滑：关闭 · 左滑按住：说话</p>
             <button id="talk-btn" class="voice-btn" type="button">点一下说话</button>
           </section>
-          <div class="home-bar" aria-hidden="true"></div>
-          <div id="settings" class="settings hidden" role="dialog" aria-labelledby="settings-title">
+          <button id="open-settings" class="ghost" type="button">连接设置</button>
+          <div id="settings" class="settings hidden" role="dialog" aria-modal="true" aria-labelledby="settings-title">
             <div class="gate-card">
               <h2 id="settings-title">连接设置</h2>
-              <p class="heard">接口就在这个网站里。</p>
-              <label for="token-input">使用密码</label>
+              <label for="token-input">使用密码（服务器未配置时可留空）</label>
               <input id="token-input" type="password" autocomplete="off" />
               <button id="save-settings" type="button">保存</button>
               <button id="close-settings" class="ghost" type="button">关闭</button>
             </div>
           </div>
+          <div class="home-bar" aria-hidden="true"></div>
         </div>
       </div>
     </main>
-    <script src="./app.js?v=19"></script>
+    <script src="./app.js?v=21"></script>
   </body>
 </html>
