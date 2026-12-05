@@ -1,5 +1,6 @@
 (function () {
   const SPEAK_GAP_MS = 4000;
+  const PAUSE_MS = 200;
   const speechEl = document.getElementById("speech");
   const findingEl = document.getElementById("finding");
   const talkBtn = document.getElementById("talk-btn");
@@ -9,6 +10,10 @@
     lastSpeakAt: 0,
     holding: false,
     recognition: null,
+    sent: "",
+    lastText: "",
+    pauseTimer: 0,
+    waitedOnce: false,
   };
 
   talkBtn.addEventListener("pointerdown", beginTalk);
@@ -30,23 +35,64 @@
       sayAloud("这个浏览器听不了，换一个能听的再按。");
       return;
     }
+    state.sent = "";
+    state.lastText = "";
+    state.waitedOnce = false;
     const recognition = new Recognition();
     recognition.lang = "zh-CN";
-    recognition.interimResults = false;
+    recognition.continuous = true;
+    recognition.interimResults = true;
     recognition.onresult = (event) => {
-      const text = event.results && event.results[0] && event.results[0][0] ? event.results[0][0].transcript : "";
-      sendSpoken(text);
+      let text = "";
+      for (let i = 0; i < event.results.length; i += 1) {
+        text += event.results[i][0].transcript;
+      }
+      noteTranscript(text.trim());
     };
-    recognition.onerror = () => sendSpoken("");
+    recognition.onerror = () => {};
     recognition.onend = () => {
-      state.holding = false;
+      if (state.holding) {
+        try {
+          recognition.start();
+        } catch (error) {}
+        return;
+      }
       talkBtn.classList.remove("holding");
     };
     state.recognition = recognition;
     recognition.start();
   }
 
+  function noteTranscript(text) {
+    if (!text || text === state.lastText) return;
+    state.lastText = text;
+    state.waitedOnce = false;
+    window.clearTimeout(state.pauseTimer);
+    state.pauseTimer = window.setTimeout(() => flushPhrase(text), PAUSE_MS);
+  }
+
+  function pendingPhrase(text) {
+    if (text.indexOf(state.sent) === 0) return text.slice(state.sent.length).trim();
+    return text.trim();
+  }
+
+  function flushPhrase(text) {
+    const piece = pendingPhrase(text);
+    if (!piece) return;
+    if (!state.waitedOnce && /(?:找|的|帮我)$/.test(piece)) {
+      state.waitedOnce = true;
+      state.pauseTimer = window.setTimeout(() => flushPhrase(state.lastText), PAUSE_MS);
+      return;
+    }
+    state.sent = text;
+    state.waitedOnce = false;
+    sendSpoken(piece);
+  }
+
   function endTalk() {
+    state.holding = false;
+    window.clearTimeout(state.pauseTimer);
+    flushPhrase(state.lastText);
     if (state.recognition) state.recognition.stop();
   }
 
@@ -86,7 +132,8 @@
     }
     const line = wrapTaskSpeech(payload.decision, payload.main_task, payload.speech);
     const now = Date.now();
-    const speakNow = payload.mode === "precise" || shouldSpeak(state.lastResult, payload, state.lastSpeakAt, now);
+    const speakNow = payload.speak !== false &&
+      (payload.mode === "precise" || shouldSpeak(state.lastResult, payload, state.lastSpeakAt, now));
     state.lastResult = payload;
     speechEl.textContent = line || speechEl.textContent;
     if (speakNow && line) sayAloud(line);

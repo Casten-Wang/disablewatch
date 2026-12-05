@@ -17,12 +17,15 @@ class HubService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val apiKey = intent?.getStringExtra(EXTRA_API_KEY).orEmpty().ifEmpty { BuildConfig.XIAOMI_API_KEY }
+        val cloud = intent?.getStringExtra(EXTRA_GATEWAY).orEmpty()
+        val token = intent?.getStringExtra(EXTRA_TOKEN).orEmpty()
+        val signature = "$apiKey|$cloud|$token"
         try {
-            startInForeground("正在等摄像头把画面送来")
-            if (hub == null || openedGateway != apiKey) {
+            startInForeground("正在等眼镜把画面送来")
+            if (hub == null || openedGateway != signature) {
                 hub?.stop()
-                hub = HubServer(assets, apiKey, ::startInForeground).also { it.start() }
-                openedGateway = apiKey
+                hub = HubServer(assets, apiKey, ::startInForeground, cloud, token).also { it.start() }
+                openedGateway = signature
             }
         } catch (error: Exception) {
             startInForeground("没听上 8788：${error.message ?: error.javaClass.simpleName}")

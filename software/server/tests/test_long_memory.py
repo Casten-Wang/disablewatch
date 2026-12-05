@@ -131,7 +131,7 @@ class LongMemoryInferTests(unittest.TestCase):
         )
         self.assertEqual(response.status_code, 200)
         body = response.json()
-        self.assertIn("正在帮你找可乐", body["result"]["speech"])
+        self.assertIn("可乐在你正前方", body["result"]["speech"])
         self.assertEqual(body["highlights"], [])
         self.assertEqual(memory.searches, 0)
         self.assertNotIn("根据你的习惯", body["result"]["speech"])

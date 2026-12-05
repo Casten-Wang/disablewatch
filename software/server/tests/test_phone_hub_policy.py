@@ -12,9 +12,13 @@ def _policy():
 
 
 class PhoneHubPolicyTest(unittest.TestCase):
-    def test_busy_frame_is_dropped(self):
+    def test_busy_frame_without_speech_is_dropped(self):
         policy = _policy()
-        self.assertEqual(policy.frame_action(True, True, True), policy.DROP)
+        self.assertEqual(policy.frame_action(True, False, True), policy.DROP)
+
+    def test_spoken_while_busy_still_forwards(self):
+        policy = _policy()
+        self.assertEqual(policy.frame_action(True, True, True), policy.FORWARD)
 
     def test_idle_frame_is_stored_until_a_task_asks_to_look(self):
         policy = _policy()

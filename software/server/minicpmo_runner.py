@@ -16,15 +16,19 @@ from prompts import (
     ALLOWED_RISK_LEVELS,
     build_accessibility_prompt,
 )
+from services.detail import detail_speech
 from services.fusion import direction_from_text, is_uncertain_speech
+from services.reference import place_clause
 from services.task_memory import detect_intent, speech_goal, _product_target
 from services.utterance import needs_live_info
 
-ALLOWED_DISTANCE_BANDS = {"一臂内", "较近", "较远", "无法判断"}
+ALLOWED_DISTANCE_BANDS = {"半臂", "一臂", "一臂内", "较近", "较远", "无法判断"}
 DISTANCE_BAND_HINTS = {
-    "一臂内": "看起来已接近。",
-    "较近": "看起来较近。",
-    "较远": "看起来较远。",
+    "半臂": "刚好半臂。",
+    "一臂": "一臂远。",
+    "一臂内": "一臂远。",
+    "较近": "较近。",
+    "较远": "较远。",
 }
 
 ALLOWED_INTENTS = {
@@ -186,12 +190,12 @@ class MiniCPMOAccessibilityRunner:
         if prior:
             prior_block = "刚才的对话，只用来接上一句，不要复述：\n" + "\n".join(prior[-10:]) + "\n"
         prompt = (
-            "你是视障使用者身边的聊天助手。你不看画面，不找东西，不指路。\n"
+            "你是视障使用者身边的人，正在跟他聊天。不要像播报，也不要像填表。\n"
             f"今天是 {date.today().isoformat()}。\n"
             "天气和新闻只根据联网结果回答。这24小时自己的记要不在这里，去手机记要里问。\n"
-            "最多两句短话，适合朗读。用户没说城市时只说一个地方，不要把两个城市连在一起。\n"
-            "用户如果在接上一句，就顺着答，不要把刚才的话再说一遍。\n"
-            "不要念网址，不要说正在找，不要说米、厘米或步数，不要建议过马路。\n"
+            "最多两句短话，像接话。用户没说城市时只说一个地方。\n"
+            "顺着上一句答，不要把刚才的话再说一遍，也不要每句用同一个开头。\n"
+            "不要念网址，不要说正在找，不要说米、厘米、毫米或步数，不要说看起来已接近，不要建议过马路。\n"
             "查不到就说没查到，不要编。\n"
             f"{prior_block}用户说：{spoken[:80]}"
         )
@@ -437,7 +441,7 @@ def normalize_result(value: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
-ALLOWED_ANCHORS = {"货架", "柜子", "桌子", "台面", "平面"}
+ALLOWED_ANCHORS = {"货架", "柜子", "桌子", "台面", "平面", "窗子", "窗户", "窗"}
 ALLOWED_LEVELS = {"手高这一层", "再高一层", "再矮一层", "最上面", "最下面", "靠近你这一侧", "靠里"}
 ALLOWED_SLOTS = {"最左", "靠左", "中间", "靠右", "最右"}
 
@@ -467,34 +471,32 @@ def compose_find_speech(
     place_index: int = 0,
     risk_level: str = "",
     seen: bool = True,
+    fresh: bool = False,
 ) -> str:
-    """用身体和能摸到的参照说位置。空白平面不数第几个。"""
-    prefix = "注意。" if risk_level == "high" else ""
-    face = ""
-    if direction and direction != "未确定":
-        face = f"在你{direction}"
-    anchor_name = anchor if anchor in ALLOWED_ANCHORS else ""
-    if anchor_name in {"桌子", "台面", "平面"}:
-        if level in {"手高这一层", "再高一层", "再矮一层", "最上面", "最下面"}:
-            level = "靠近你这一侧"
-        place_index = 0
-    level_name = level if level in ALLOWED_LEVELS else ""
-    on_shelf = anchor_name in {"货架", "柜子"} and 1 <= int(place_index or 0) <= 6
-    if on_shelf:
-        across = f"从你左手边数第{int(place_index)}个"
-    else:
-        across = slot if slot in ALLOWED_SLOTS else ""
-    holder = f"{face}的{anchor_name}" if face and anchor_name else (face or anchor_name)
-    parts = [part for part in (holder, level_name, across) if part]
-    place = "，".join(parts)
+    """用身体和自动选好的参照物说位置。"""
+    prefix = "注意。先停一下。" if risk_level == "high" else ""
+    place = place_clause(
+        {
+            "direction": direction,
+            "anchor": anchor,
+            "level": level,
+            "slot": slot,
+            "place_index": place_index,
+        }
+    )
     name = goal or "它"
     if not seen:
+        if fresh:
+            return f"{prefix}帮你找{name}。"
         if place:
-            return f"{prefix}还在帮你找{name}。先找到{place}。"
-        return f"{prefix}还在帮你找{name}。"
+            return f"{prefix}还没看到{name}。眼前是{place}。"
+        return f"{prefix}还没看到{name}。"
     if place:
-        return f"{prefix}正在帮你找{name}。{place}。"
-    return f"{prefix}正在帮你找{name}。"
+        spoken = f"{name}{place}" if place.startswith("在你") else f"{name}，{place}"
+        return f"{prefix}{spoken}。"
+    if fresh:
+        return f"{prefix}帮你找{name}。"
+    return f"{prefix}还在看{name}。"
 
 
 def compose_steer_speech(parsed: Dict[str, Any]) -> str:
@@ -538,7 +540,6 @@ def compose_steer_speech(parsed: Dict[str, Any]) -> str:
 
 
 SEARCH_INTENTS = {"find_product", "find_entrance", "find_cashier"}
-HELPING_RE = re.compile(r"正在帮你找|帮你找")
 
 
 def _mock_vision_result(question: str, extra_prompt: str = "") -> Dict[str, Any]:
@@ -606,9 +607,18 @@ def humanize_search_speech(
     intent: str = "",
     target: str = "",
     main_task: str = "",
+    detail: str = "",
+    fresh: bool = False,
 ) -> Dict[str, Any]:
     result = dict(parsed or {})
     used_intent = str(intent or result.get("intent") or "")
+    if detail:
+        speech = sanitize_guidance(detail_speech(detail, result))
+        result["speech"] = speech
+        result["action"] = speech
+        if result.get("distance_band"):
+            result = apply_distance_band(result, str(result.get("distance_band") or ""))
+        return result
     goal = speech_goal(
         target or str(result.get("target") or ""),
         main_task or str(result.get("main_task") or ""),
@@ -620,24 +630,12 @@ def humanize_search_speech(
         result["speech"] = speech
         result["action"] = speech
         result["intent"] = used_intent
+        if result.get("distance_band"):
+            result = apply_distance_band(result, str(result.get("distance_band") or ""))
         return result
     should_help = bool(goal) and (
         used_intent in SEARCH_INTENTS or "找" in str(main_task or result.get("main_task") or "")
     )
-    if should_help and not HELPING_RE.search(speech):
-        helping = f"正在帮你找{goal}"
-        body = re.sub(r"^目标在", "", speech).strip()
-        if body.startswith("注意"):
-            warning = "注意，当前画面可能存在较高风险。"
-            rest = body[len(warning):].strip() if body.startswith(warning) else re.sub(r"^注意[，,]?", "", body).strip()
-            rest = re.sub(r"^目标在", "", rest).strip(" ，,。")
-            speech = f"{warning}{helping}，{rest}" if rest else f"{warning}{helping}。"
-        elif body != speech:
-            speech = f"{helping}，在{body}" if body and not body.startswith("在") else f"{helping}，{body or '继续看眼前画面。'}"
-        else:
-            speech = f"{helping}，{body}" if body else f"{helping}。"
-    if goal:
-        speech = speech.replace("目标在", f"{goal}在")
     if should_help:
         direction = str(result.get("direction") or "未确定")
         seen = direction != "未确定" or bool(result.get("anchor"))
@@ -650,10 +648,13 @@ def humanize_search_speech(
             place_index=int(result.get("place_index") or 0),
             risk_level=str(result.get("risk_level") or ""),
             seen=seen,
+            fresh=fresh,
         )
     result["speech"] = speech or result.get("speech") or "继续观察周围。"
     if should_help:
         result["action"] = result["speech"]
+    if result.get("distance_band"):
+        result = apply_distance_band(result, str(result.get("distance_band") or ""))
     if should_help and result.get("target") in {"", "未确定目标"}:
         result["target"] = goal
     if main_task and not result.get("main_task"):
@@ -669,8 +670,10 @@ def apply_distance_band(parsed: Dict[str, Any], distance_band: str) -> Dict[str,
     result["distance_band"] = band
     hint = DISTANCE_BAND_HINTS.get(band, "")
     speech = str(result.get("speech") or "")
-    if hint and not any(token in speech for token in ("较近", "较远", "已接近", "一臂")):
+    if hint and not any(token in speech for token in ("刚好半臂", "半臂", "一臂", "较近", "较远")):
         result["speech"] = sanitize_guidance(f"{speech}{hint}")
+    if band == "一臂内":
+        result["distance_band"] = "一臂"
     return result
 
 

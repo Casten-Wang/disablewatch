@@ -67,7 +67,7 @@ class RunnerSafetyTests(unittest.TestCase):
         )
         self.assertIn("主任务记忆", text)
         self.assertIn("keep 或 refine", text)
-        self.assertIn("正在帮你找", text)
+        self.assertIn("从使用者左手边", text)
 
     def test_humanize_search_speech_mentions_goal(self):
         from minicpmo_runner import humanize_search_speech
@@ -86,9 +86,10 @@ class RunnerSafetyTests(unittest.TestCase):
             target="可乐",
             main_task="帮我找可乐",
         )
-        self.assertIn("正在帮你找可乐", value["speech"])
+        self.assertIn("可乐在你正前方", value["speech"])
         self.assertNotIn("目标在", value["speech"])
         self.assertNotIn("第", value["speech"])
+        self.assertNotIn("看起来已接近", value["speech"])
 
     def test_steer_stops_for_a_hazard_and_names_the_side(self):
         from minicpmo_runner import humanize_search_speech
@@ -122,7 +123,7 @@ class RunnerSafetyTests(unittest.TestCase):
             place_index=2,
         )
         self.assertIn("正前方的货架", speech)
-        self.assertIn("手高这一层", speech)
+        self.assertIn("手高这一排", speech)
         self.assertIn("从你左手边数第2个", speech)
         self.assertNotIn("米", speech)
 

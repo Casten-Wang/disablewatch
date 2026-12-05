@@ -40,8 +40,10 @@ def band_from_tof_mm(value) -> str:
         return "无法判断"
     if millimeters != millimeters or millimeters <= 0:
         return "无法判断"
+    if millimeters <= 400:
+        return "半臂"
     if millimeters <= 800:
-        return "一臂内"
+        return "一臂"
     if millimeters <= 2000:
         return "较近"
     return "较远"

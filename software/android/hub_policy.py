@@ -6,7 +6,7 @@ FORWARD = "forward"
 
 
 def frame_action(busy, has_spoken, camera_on):
-    if busy:
+    if busy and not has_spoken:
         return DROP
     if has_spoken or camera_on:
         return FORWARD

@@ -80,7 +80,8 @@ object Xiaomi {
         val mm = tofMm.toIntOrNull() ?: return "无法判断"
         return when {
             mm <= 0 -> "无法判断"
-            mm <= 800 -> "一臂内"
+            mm <= 400 -> "半臂"
+            mm <= 800 -> "一臂"
             mm <= 2000 -> "较近"
             else -> "较远"
         }

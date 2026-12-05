@@ -47,7 +47,9 @@ class MainActivity : Activity() {
     private lateinit var speechView: TextView
     private lateinit var findingView: TextView
     private lateinit var status: TextView
+    private lateinit var cloud: EditText
     private lateinit var gateway: EditText
+    private lateinit var token: EditText
     private lateinit var toggle: Button
 
     private val poll = object : Runnable {
@@ -70,15 +72,19 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
         val prefs = getSharedPreferences(PREFS, MODE_PRIVATE)
+        cloud = findViewById(R.id.cloud)
         gateway = findViewById(R.id.gateway)
+        token = findViewById(R.id.token)
         toggle = findViewById(R.id.toggle)
         status = findViewById(R.id.status)
         talk = findViewById(R.id.talk)
         speechView = findViewById(R.id.speech)
         findingView = findViewById(R.id.finding)
         val page = findViewById<TextView>(R.id.page)
+        cloud.setText(prefs.getString(HubService.EXTRA_GATEWAY, "").orEmpty())
         gateway.setText(savedKey(prefs))
-        page.text = "照片和距离留在这台平板。说话后直接问小米。"
+        token.setText(prefs.getString(HubService.EXTRA_TOKEN, "").orEmpty())
+        page.text = "眼镜只送画面。打开 ${PhoneAddress.glassesPage()} 说话和听。"
         toggle.setOnClickListener { startHub(checkPage = true) }
         talk.setOnClickListener {
             if (recognizing) return@setOnClickListener
@@ -305,14 +311,22 @@ class MainActivity : Activity() {
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
         }
         val key = gateway.text.toString().trim().ifEmpty { BuildConfig.XIAOMI_API_KEY }
-        prefs.edit().putString(HubService.EXTRA_API_KEY, key).apply()
+        val cloudUrl = cloud.text.toString().trim()
+        val appToken = token.text.toString().trim()
+        prefs.edit()
+            .putString(HubService.EXTRA_API_KEY, key)
+            .putString(HubService.EXTRA_GATEWAY, cloudUrl)
+            .putString(HubService.EXTRA_TOKEN, appToken)
+            .apply()
         val intent = Intent(this, HubService::class.java)
             .putExtra(HubService.EXTRA_API_KEY, key)
+            .putExtra(HubService.EXTRA_GATEWAY, cloudUrl)
+            .putExtra(HubService.EXTRA_TOKEN, appToken)
         if (Build.VERSION.SDK_INT >= 26) startForegroundService(intent) else startService(intent)
         toggle.text = "已在接收"
         if (!checkPage) return
         val page = findViewById<TextView>(R.id.page)
-        page.text = "照片和距离留在这台平板。说话后直接问小米。"
+        page.text = "眼镜只送画面。打开 ${PhoneAddress.glassesPage()} 说话和听。"
         status.text = "正在检查本机页面"
         thread(name = "hub-self-test") {
             var message = "本机页面没打开"
@@ -351,7 +365,8 @@ class MainActivity : Activity() {
         lastRisk = payload.optString("risk_level")
         val line = wrapTaskSpeech(decision, payload.optString("main_task"), lastSpeech)
         val now = System.currentTimeMillis()
-        val speakNow = payload.optString("mode") == "precise" || shouldSpeak(previousSpeech, previousRisk, payload, now)
+        val speakNow = payload.optBoolean("speak", true) &&
+            (payload.optString("mode") == "precise" || shouldSpeak(previousSpeech, previousRisk, payload, now))
         if (line.isNotEmpty()) speechView.text = line
         if (speakNow && line.isNotEmpty()) sayAloud(line)
     }

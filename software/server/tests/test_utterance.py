@@ -49,7 +49,8 @@ class UtteranceUnderstandingTests(unittest.TestCase):
         self.assertEqual(news["intent"], "")
 
     def test_tof_reading_becomes_a_coarse_band(self):
-        self.assertEqual(band_from_tof_mm(500), "一臂内")
+        self.assertEqual(band_from_tof_mm(300), "半臂")
+        self.assertEqual(band_from_tof_mm(500), "一臂")
         self.assertEqual(band_from_tof_mm(1200), "较近")
         self.assertEqual(band_from_tof_mm(3000), "较远")
         self.assertEqual(band_from_tof_mm(""), "无法判断")
@@ -139,7 +140,9 @@ class UtteranceInferTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         body = response.json()
         self.assertEqual(body["understanding"]["kind"], "task")
-        self.assertEqual(body["result"]["distance_band"], "一臂内")
+        self.assertEqual(body["result"]["distance_band"], "一臂")
+        self.assertIn("一臂远", body["result"]["speech"])
+        self.assertNotIn("看起来已接近", body["result"]["speech"])
         self.assertTrue(body["task"]["found"])
         self.assertTrue(body["sensors"]["camera"])
         self.assertFalse(body["sensors"]["tof"])
