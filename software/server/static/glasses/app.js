@@ -41,6 +41,7 @@
     inflightCount: 0,
     lastUpTransitionAt: 0,
     taskEpoch: 0,
+    mediaEpoch: 0,
     cancelling: false,
     recording: false,
     holding: false,
@@ -469,13 +470,16 @@
     hapticPulse(40);
     ensureAudioContext();
     setMode("vision");
+    const epoch = state.mediaEpoch;
     const opened = await openCamera({ announce });
+    if (epoch !== state.mediaEpoch) return false;
     if (!opened) {
       setMode("idle");
       return false;
     }
     refreshHighlights();
     await openMic({ announce: false });
+    if (epoch !== state.mediaEpoch) return false;
     if (announce && !state.recording) {
       await speak("开始视觉识别。");
     }
@@ -633,6 +637,7 @@
   }
 
   function stopAssist() {
+    state.mediaEpoch += 1;
     state.running = false;
     stopLiveTimer();
     stopSpeak();
@@ -883,6 +888,7 @@
   }
 
   async function openMic(options) {
+    const epoch = state.mediaEpoch;
     const announce = !options || options.announce !== false;
     if (micTrackLive()) {
       setMicLine("麦克风已连接", true);
@@ -891,6 +897,10 @@
     setMicLine("正在连接麦克风", false);
     try {
       const audioStream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+      if (epoch !== state.mediaEpoch) {
+        audioStream.getTracks().forEach((track) => track.stop());
+        return false;
+      }
       if (!state.stream) state.stream = audioStream;
       else audioStream.getAudioTracks().forEach((track) => state.stream.addTrack(track));
       setMicLine("麦克风已连接", true);
@@ -905,6 +915,7 @@
   }
 
   async function openCamera(options) {
+    const epoch = state.mediaEpoch;
     const announce = !options || options.announce !== false;
     const videoLive =
       state.stream && state.stream.getVideoTracks().some((track) => track.readyState === "live");
@@ -923,6 +934,10 @@
       if (announce) await speak(message);
       return false;
     }
+    if (epoch !== state.mediaEpoch) {
+      videoStream.getTracks().forEach((track) => track.stop());
+      return false;
+    }
     if (state.stream) {
       state.stream.getVideoTracks().forEach((track) => track.stop());
       state.stream.getAudioTracks().forEach((track) => {
@@ -938,6 +953,7 @@
     } catch (error) {
       /* 自动播放被拦住时，画面仍会在有帧之后显示。 */
     }
+    if (epoch !== state.mediaEpoch) return false;
     state.running = true;
     if (els.talkBtn) els.talkBtn.disabled = false;
     if (!state.recording) setStatus("摄像头已打开", "左滑按住说话，上滑精确确认，下滑关闭。");

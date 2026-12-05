@@ -44,6 +44,13 @@ def _make_minimal_jpeg(w: int = 640, h: int = 480) -> bytes:
 
 
 class MonitorUnitTests(unittest.TestCase):
+    def test_frame_preview_does_not_trust_upload_content_type(self):
+        store = MonitorStore()
+        meta = inspect_image_meta(_make_png(), "text/html")
+        frame = store.store_frame(_make_png(), meta)
+        self.assertEqual(store.get_frame(frame)[1], "image/png")
+        self.assertEqual(store.store_frame(b"<script>alert(1)</script>", inspect_image_meta(b"<script>alert(1)</script>", "text/html")), "")
+
     def test_inspect_image_meta_parses_png_and_jpeg_dimensions(self):
         png_meta = inspect_image_meta(_make_png(48, 36), "image/png")
         self.assertEqual(png_meta["format"], "png")
@@ -98,7 +105,9 @@ class MonitorUnitTests(unittest.TestCase):
             self.assertEqual(summary["latency_ms"]["total"]["p50"], 1200)
             self.assertEqual(summary["tokens"]["total"], 120)
 
-            lines = open(log_file, encoding="utf-8").read().strip().splitlines()
+            store.close()
+            with open(log_file, encoding="utf-8") as stream:
+                lines = stream.read().strip().splitlines()
             self.assertEqual(len(lines), 2)
             self.assertEqual(json.loads(lines[0])["type"], "infer")
             self.assertEqual(json.loads(lines[1])["type"], "drop_429")
@@ -106,6 +115,16 @@ class MonitorUnitTests(unittest.TestCase):
 
 @unittest.skipIf(TestClient is None, "未安装 fastapi，跳过监控接口测试")
 class MonitorAPITests(unittest.TestCase):
+    def test_monitor_requires_configured_token_for_metrics_and_frames(self):
+        runner = MiniCPMOAccessibilityRunner(mock=True)
+        store = MonitorStore()
+        frame_id = store.store_frame(_make_png(), {"format": "png"})
+        with TestClient(create_app(runner, app_token="monitor-secret", monitor_store=store)) as client:
+            for path in ("/monitor/summary", "/monitor/events", f"/monitor/frame/{frame_id}"):
+                self.assertEqual(client.get(path).status_code, 401)
+                self.assertEqual(client.get(path, headers={"X-App-Token": "wrong"}).status_code, 401)
+                self.assertEqual(client.get(path, headers={"X-App-Token": "monitor-secret"}).status_code, 200)
+
     def test_monitor_endpoints_track_infer_and_frame_preview(self):
         runner = MiniCPMOAccessibilityRunner(mock=True)
         runner.load()

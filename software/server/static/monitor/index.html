@@ -355,8 +355,23 @@
       </section>
     </div>
 
+    <label>使用密码 <input id="monitor-token" type="password" autocomplete="off" /></label>
+    <button id="save-token" type="button">连接</button>
+    <p id="auth-status" role="status"></p>
     <script>
       (function () {
+        const tokenInput = document.getElementById("monitor-token");
+        tokenInput.value = localStorage.getItem("glassesToken") || "";
+        let frameUrl = "";
+        let frameRequest = 0;
+        function authHeaders() {
+          const token = tokenInput.value.trim();
+          return token ? { "X-App-Token": token } : {};
+        }
+        document.getElementById("save-token").addEventListener("click", () => {
+          localStorage.setItem("glassesToken", tokenInput.value.trim());
+          refresh();
+        });
         let polling = true;
         let pinnedFrameId = "";
         let latestSummary = null;
@@ -482,7 +497,8 @@
           });
         }
 
-        function renderFrameFromState() {
+        async function renderFrameFromState() {
+          const request = ++frameRequest;
           const inferEvents = latestEvents.filter((e) => e.type === "infer" && e.frame_id);
           const chosen = pinnedFrameId
             ? inferEvents.find((e) => e.frame_id === pinnedFrameId)
@@ -498,7 +514,20 @@
             badge.textContent = "无画面";
             return;
           }
-          frameImg.src = `/monitor/frame/${encodeURIComponent(fid)}?t=${Date.now()}`;
+          const response = await fetch(`/monitor/frame/${encodeURIComponent(fid)}`, {
+            headers: authHeaders(), cache: "no-store",
+          }).catch(() => null);
+          if (request !== frameRequest) return;
+          if (!response || !response.ok) {
+            frameImg.hidden = true;
+            frameEmpty.hidden = false;
+            return;
+          }
+          const blob = await response.blob();
+          if (request !== frameRequest) return;
+          if (frameUrl) URL.revokeObjectURL(frameUrl);
+          frameUrl = URL.createObjectURL(blob);
+          frameImg.src = frameUrl;
           frameImg.hidden = false;
           frameEmpty.hidden = true;
           badge.textContent = chosen ? `${chosen.resolution || "-"} · ${chosen.image_kb || 0} KB` : fid;
@@ -566,9 +595,11 @@
         async function refresh() {
           try {
             const [sRes, eRes] = await Promise.all([
-              fetch("/monitor/summary", { cache: "no-store" }),
-              fetch("/monitor/events?limit=60", { cache: "no-store" }),
+              fetch("/monitor/summary", { cache: "no-store", headers: authHeaders() }),
+              fetch("/monitor/events?limit=60", { cache: "no-store", headers: authHeaders() }),
             ]);
+            document.getElementById("auth-status").textContent =
+              sRes.status === 401 || eRes.status === 401 ? "请输入正确的使用密码后连接。" : "";
             if (sRes.ok) renderSummary(await sRes.json());
             if (eRes.ok) {
               const data = await eRes.json();

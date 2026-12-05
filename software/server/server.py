@@ -145,9 +145,16 @@ def _next_turn(key: str) -> int:
 
 def _prune_session_maps(max_keys: int = 256) -> None:
     """Bound per-session in-memory state so long-running processes do not leak."""
+    active = {
+        key for locks in (INFER_LOCKS, SECOND_LOCKS, ASR_LOCKS)
+        for key, lock in locks.items() if lock.locked()
+    }
     for mapping in (LIVE_LAST, VISUAL_TURNS, TURN_CLOCK):
-        while len(mapping) > max_keys:
-            mapping.pop(next(iter(mapping)))
+        for key in list(mapping):
+            if len(mapping) <= max_keys:
+                break
+            if key not in active:
+                mapping.pop(key, None)
     for lock_map in (INFER_LOCKS, SECOND_LOCKS, ASR_LOCKS):
         if len(lock_map) <= max_keys:
             continue
@@ -199,6 +206,10 @@ def create_app(
     memory_store = task_store or _build_task_store()
     long_term = long_memory if long_memory is not None else build_long_memory()
     monitor = monitor_store if monitor_store is not None else MonitorStore(log_path=os.getenv("MONITOR_LOG_PATH", ""))
+    @app.on_event("shutdown")
+    def close_monitor():
+        monitor.close()
+
     chat_turns = ChatTurnStore()
     cancelled_turns: Dict[str, int] = {}
 
@@ -829,7 +840,7 @@ def create_app(
         return Response(
             content=data,
             media_type=media_type,
-            headers={"Cache-Control": "no-store"},
+            headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"},
         )
 
     if os.path.isdir(MONITOR_DIR):

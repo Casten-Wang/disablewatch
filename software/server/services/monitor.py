@@ -225,13 +225,19 @@ class MonitorStore:
             handler.setFormatter(logging.Formatter("%(message)s"))
             self._file_handler = handler
 
+    def close(self) -> None:
+        with self._lock:
+            handler, self._file_handler = self._file_handler, None
+        if handler is not None:
+            handler.close()
+
     def store_frame(self, content: bytes, meta: Dict[str, Any]) -> str:
         if not content or len(content) > self._max_frame_bytes:
             return ""
-        mime = str(meta.get("content_type") or "").strip()
-        if not mime:
-            fmt = str(meta.get("format") or "jpeg")
-            mime = f"image/{fmt if fmt in {'jpeg', 'png', 'webp'} else 'jpeg'}"
+        fmt = str(meta.get("format") or "")
+        if fmt not in {"jpeg", "png", "webp"}:
+            return ""
+        mime = f"image/{fmt}"
         with self._lock:
             self._frame_seq += 1
             frame_id = f"f{self._frame_seq}"
@@ -421,7 +427,10 @@ class MonitorStore:
 
     def _emit_log(self, event: Dict[str, Any], line: str) -> None:
         _MONITOR_LOGGER.info(line)
-        if self._file_handler is not None:
+        with self._lock:
+            handler = self._file_handler
+            if handler is None:
+                return
             record = logging.LogRecord(
                 name="disablewatch.monitor",
                 level=logging.INFO,
@@ -431,7 +440,7 @@ class MonitorStore:
                 args=(),
                 exc_info=None,
             )
-            self._file_handler.emit(record)
+            handler.handle(record)
 
     def recent_events(self, limit: int = 50) -> List[Dict[str, Any]]:
         count = max(1, min(int(limit), 300))

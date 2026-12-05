@@ -32,6 +32,16 @@
             <p class="gesture-hint">上滑：开启 / 精确确认 · 下滑：关闭 · 左滑按住：说话</p>
             <button id="talk-btn" class="voice-btn" type="button">点一下说话</button>
           </section>
+          <button id="open-settings" class="ghost" type="button">连接设置</button>
+          <div id="settings" class="settings hidden" role="dialog" aria-modal="true" aria-labelledby="settings-title">
+            <div class="gate-card">
+              <h2 id="settings-title">连接设置</h2>
+              <label for="token-input">使用密码（服务器未配置时可留空）</label>
+              <input id="token-input" type="password" autocomplete="off" />
+              <button id="save-settings" type="button">保存</button>
+              <button id="close-settings" class="ghost" type="button">关闭</button>
+            </div>
+          </div>
           <div class="home-bar" aria-hidden="true"></div>
         </div>
       </div>
