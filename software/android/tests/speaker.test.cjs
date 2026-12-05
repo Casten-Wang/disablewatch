@@ -7,7 +7,7 @@ const { test } = require("node:test");
 const source = fs.readFileSync(path.join(__dirname, "../app/src/main/assets/speaker/speaker.js"), "utf8");
 const tick = () => new Promise(setImmediate);
 
-function openSpeaker({ waitForPermission = false, failPrecise = false, liveFrame = false } = {}) {
+function openSpeaker({ waitForPermission = false, failPrecise = false, liveFrame = false, app } = {}) {
   const elements = new Map();
   const requests = [];
   const spoken = [];
@@ -52,7 +52,7 @@ function openSpeaker({ waitForPermission = false, failPrecise = false, liveFrame
     startRendering() { return Promise.resolve({ getChannelData: () => new Float32Array(16) }); }
   }
   const window = Object.assign(element(), {
-    MediaRecorder,
+    MediaRecorder, PhoneApp: app,
     speechSynthesis: { cancel() {}, speak({ text }) { spoken.push(text); } },
   });
   const stream = { getTracks: () => [{ stop() { tracksStopped++; } }] };
@@ -79,13 +79,15 @@ function openSpeaker({ waitForPermission = false, failPrecise = false, liveFrame
   };
   vm.runInNewContext(source, {
     window, document, fetch, navigator, MediaRecorder, AudioContext, OfflineAudioContext, Blob,
-    URL, AbortController, AbortSignal, queueMicrotask,
+    // Android 11's stock WebView has AbortController but lacks AbortSignal.timeout().
+    URL, AbortController, AbortSignal: {}, DOMException, queueMicrotask,
     SpeechSynthesisUtterance: class { constructor(text) { this.text = text; } },
     localStorage: { getItem: () => null, setItem() {} }, setTimeout: () => 1, clearTimeout() {},
   });
   return {
     elements, requests, spoken, grant: () => grantPermission(), tracksStopped: () => tracksStopped,
     finishLive: () => resolveLive(),
+    window,
   };
 }
 
@@ -121,6 +123,29 @@ test("holding twice submits the same phrase on two independent recordings", asyn
   assert.equal(precise[0].options.headers["X-Seenext-Web"], "1");
   assert.equal(spoken.length, 2);
   assert.deepEqual(elements.get("#history").children.map((row) => row.children[0].textContent), ["寻找可乐", "寻找可乐"]);
+});
+
+test("the embedded home opens native settings and stops recognition when backgrounded", async () => {
+  let opened = 0;
+  let stopped = 0;
+  const app = { openConnection() { opened++; }, stopSpeech() { stopped++; }, speak() {} };
+  const { elements, requests, window, finishLive } = openSpeaker({ liveFrame: true, app });
+  await tick();
+  const button = elements.get("#connection-btn");
+  assert.equal(button.hidden, false);
+  button.emit("click");
+  assert.equal(opened, 1);
+  const surface = elements.get("#viewfinder");
+  swipe(surface, 8, [200, 150]);
+  const live = requests.find(({ url }) => url === "/live");
+  assert.ok(live, "preview on a WebView without AbortSignal.timeout enables live recognition");
+  window.emit("phone-background");
+  assert.equal(surface.dataset.mode, "off");
+  assert.equal(live.options.signal.aborted, true);
+  assert.ok(stopped > 0);
+  finishLive();
+  await tick();
+  assert.equal(elements.get("#speech").textContent, "");
 });
 
 test("releasing before microphone permission resolves stops the late stream without uploading", async () => {

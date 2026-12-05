@@ -24,6 +24,7 @@ class MainActivity : Activity() {
     private val origin = Uri.parse(PhoneAddress.glassesPage())
     private var pendingMic: PermissionRequest? = null
     private var askingForMic = false
+    private var resetOnResume = false
     private var visible = false
     private var tts: TextToSpeech? = null
     private var speechReady = false
@@ -152,6 +153,25 @@ class MainActivity : Activity() {
         home.evaluateJavascript("window.dispatchEvent(new Event('phone-background'))", null)
         home.onPause()
         super.onStop()
+    }
+
+    override fun onPause() {
+        super.onPause()
+        // A fast task switch can pause and resume without ever stopping this activity.
+        // Keep the microphone permission sheet attached to its pending web request.
+        if (!askingForMic) {
+            resetOnResume = true
+            silence()
+            home.evaluateJavascript("window.dispatchEvent(new Event('phone-background'))", null)
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (resetOnResume) {
+            resetOnResume = false
+            home.evaluateJavascript("window.dispatchEvent(new Event('phone-background'))", null)
+        }
     }
 
     @Deprecated("Handles the in-page dialog on supported Android versions")

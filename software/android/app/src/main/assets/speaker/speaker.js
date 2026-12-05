@@ -350,7 +350,7 @@
     if (type) headers["Content-Type"] = type;
     if (frame) headers["X-Seenext-Frame"] = frame;
     const signal = controller?.signal;
-    if (signal?.aborted) throw signal.reason;
+    if (signal?.aborted) throw new DOMException("请求已取消", "AbortError");
     const request = new AbortController();
     const abort = () => request.abort();
     signal?.addEventListener("abort", abort, { once: true });
@@ -458,11 +458,13 @@
   }
 
   async function pollFrame(generation) {
+    const request = new AbortController();
+    const timeout = setTimeout(() => request.abort(), 4500);
     try {
       const response = await fetch("/preview", {
         cache: "no-store",
         headers: state.frameTag ? { "If-None-Match": state.frameTag } : {},
-        signal: AbortSignal.timeout(4500),
+        signal: request.signal,
       });
       if (generation !== state.polling || response.status === 304) return;
       if (response.status === 204) {
@@ -481,6 +483,8 @@
       if (previous) URL.revokeObjectURL(previous);
     } catch {
       if (generation === state.polling) resetFrame("手机服务未连接");
+    } finally {
+      clearTimeout(timeout);
     }
   }
 
@@ -504,7 +508,10 @@
     else poll(++state.polling);
   });
   window.addEventListener("pagehide", pause);
-  if (app) window.addEventListener("phone-background", stopVision);
+  if (app) window.addEventListener("phone-background", () => {
+    state.pointer = null;
+    stopVision();
+  });
   window.addEventListener("pageshow", (event) => {
     if (event.persisted && !document.hidden) {
       clearTimeout(state.timer);
