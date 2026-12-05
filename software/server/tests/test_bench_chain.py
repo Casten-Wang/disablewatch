@@ -48,7 +48,7 @@ class BenchPageTests(unittest.TestCase):
 
         runner = MiniCPMOAccessibilityRunner(mock=True)
         runner.load()
-        self.client = TestClient(create_app(runner, app_token="secret"))
+        self.client = TestClient(create_app(runner, app_token="secret"), headers={"X-App-Token": "secret"})
 
     def test_page_and_chain_accept_a_jpeg_and_a_reading(self):
         page = self.client.get("/bench/")
@@ -70,3 +70,20 @@ class BenchPageTests(unittest.TestCase):
         self.assertEqual(status["tof_band"], "较近")
         health = self.client.get("/health").json()
         self.assertTrue(health["bench_ui"])
+
+
+    def test_chain_requires_business_token(self):
+        for token in ("", "wrong"):
+            headers = {"X-App-Token": token}
+            for endpoint in ("/status", "/frame.jpg"):
+                self.assertEqual(self.client.get(endpoint, headers=headers).status_code, 401)
+            self.assertEqual(self.client.post("/frame", content=JPEG, headers=headers).status_code, 401)
+            self.assertEqual(self.client.post("/tof", json={"mm": 300}, headers=headers).status_code, 401)
+
+    def test_nonfinite_distance_is_a_client_error(self):
+        for value in (b"inf", b"-inf", b"1e309", b'{"mm":1e309}'):
+            self.assertEqual(self.client.post("/tof", content=value).status_code, 400)
+
+    def test_chain_rejects_oversized_bodies(self):
+        self.assertEqual(self.client.post("/tof", content=b"1" * 1025).status_code, 413)
+        self.assertEqual(self.client.post("/frame", content=b"x" * 2065537).status_code, 413)

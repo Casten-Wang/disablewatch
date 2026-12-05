@@ -20,6 +20,8 @@
 static const char *WIFI_SSID = "填手机热点名称";
 static const char *WIFI_PASS = "填热点密码";
 static const char *FRAME_URL = "http://192.168.43.1:8788/frame";
+// 直连启用 APP_TOKEN 的云端时填写；只填自己的本机文件，不提交真实口令。
+static const char *APP_TOKEN = "";
 
 static const unsigned long FRAME_INTERVAL_MS = 2500;
 static const size_t MAX_JPEG_BYTES = 2000000;
@@ -129,6 +131,7 @@ void postFrame() {
     esp_camera_fb_return(frame);
     return;
   }
+  if (APP_TOKEN[0]) http.addHeader("X-App-Token", APP_TOKEN);
   http.addHeader("Content-Type", "image/jpeg");
   int code = http.POST(frame->buf, frame->len);
   Serial.printf("POST /frame %u bytes → %d\n", frame->len, code);

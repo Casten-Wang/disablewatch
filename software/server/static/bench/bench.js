@@ -21,6 +21,8 @@
     pauseTimer: 0,
     waitedOnce: false,
     status: null,
+    statusAt: 0,
+    imageUrl: "",
     sessionId: localStorage.getItem("benchSession") || "",
   };
   if (!state.sessionId) {
@@ -165,7 +167,7 @@
     let image;
     try {
       if (source === "hardware") {
-        const shot = await fetch(api("/frame.jpg"), { cache: "no-store" });
+        const shot = await fetch(api("/frame.jpg"), { cache: "no-store", headers: authHeaders() });
         if (!shot.ok) throw new Error("还没看到画面");
         image = await shot.blob();
       } else {
@@ -181,7 +183,8 @@
     body.append("mode", spoken ? "precise" : "live");
     body.append("client", "bench");
     body.append("session_id", state.sessionId);
-    if (state.status && state.status.tof_fresh && state.status.tof_mm) {
+    const distanceAge = state.status ? Number(state.status.tof_age_ms) + Date.now() - state.statusAt : Infinity;
+    if (state.status && state.status.tof_fresh && state.status.tof_mm && distanceAge >= 0 && distanceAge <= 3000) {
       body.append("tof_mm", String(state.status.tof_mm));
     }
     speechEl.textContent = spoken ? "正在看。" : "正在看眼前。";
@@ -199,17 +202,20 @@
     const result = payload.result || {};
     const task = payload.task || {};
     const line = String(result.speech || result.action || "").trim() || "这一帧没有要说的话";
+    if (payload.state_current === false && payload.speak === false) return;
     speechEl.textContent = line;
-    const goal = String(task.main_task || "").replace(/请|帮我|一下/g, "").replace(/找|买|拿/g, "").trim();
-    findingEl.textContent = task.decision === "done" && !goal ? "正在找：已经找到" : "正在找：" + (goal || "还没有");
-    const parts = [
-      source === "hardware" ? "画面来自刚接到的硬件" : "画面来自这台设备的摄像头",
-      result.reference_form ? "形状 " + result.reference_form : "",
-      result.anchor ? "参照 " + result.anchor : "",
-      result.direction ? "方向 " + result.direction : "",
-      payload.speak === false ? "这一句不念" : "这一句会念",
-    ];
-    testerEl.textContent = parts.filter(Boolean).join("，");
+    if (payload.state_current !== false) {
+      const goal = String(task.main_task || "").replace(/请|帮我|一下/g, "").replace(/找|买|拿/g, "").trim();
+      findingEl.textContent = task.decision === "done" && !goal ? "正在找：已经找到" : "正在找：" + (goal || "还没有");
+      const parts = [
+        source === "hardware" ? "画面来自刚接到的硬件" : "画面来自这台设备的摄像头",
+        result.reference_form ? "形状 " + result.reference_form : "",
+        result.anchor ? "参照 " + result.anchor : "",
+        result.direction ? "方向 " + result.direction : "",
+        payload.speak === false ? "这一句不念" : "这一句会念",
+      ];
+      testerEl.textContent = parts.filter(Boolean).join("，");
+    }
     if (window.speechSynthesis && payload.speak !== false) {
       window.speechSynthesis.cancel();
       const utterance = new SpeechSynthesisUtterance(line);
@@ -220,24 +226,36 @@
   }
 
   async function refreshChain() {
+    const requestedAt = Date.now();
     let payload;
     try {
-      const res = await fetch(api("/status"), { cache: "no-store" });
-      if (!res.ok) return;
+      const res = await fetch(api("/status"), { cache: "no-store", headers: authHeaders() });
+      if (!res.ok) {
+        if (res.status === 401) chainNote.textContent = "请在连接设置里填写正确的使用口令。";
+        return;
+      }
       payload = await res.json();
     } catch (error) {
       return;
     }
     state.status = payload;
+    state.statusAt = requestedAt;
     frameLine.textContent = payload.has_frame
       ? "画面：已到，" + payload.frame_bytes + " 字节，" + ageText(payload.frame_age_ms) + "。"
       : "画面：还没到。";
     if (payload.has_frame) {
       arrived.hidden = false;
-      const next = api("/frame.jpg") + "?t=" + payload.frame_age_ms;
-      if (arrived.getAttribute("data-age") !== String(payload.frame_age_ms)) {
-        arrived.src = next;
-        arrived.setAttribute("data-age", String(payload.frame_age_ms));
+      try {
+        const shot = await fetch(api("/frame.jpg"), { cache: "no-store", headers: authHeaders() });
+        if (shot.ok) {
+          const next = URL.createObjectURL(await shot.blob());
+          const previous = state.imageUrl;
+          state.imageUrl = next;
+          arrived.src = next;
+          if (previous) URL.revokeObjectURL(previous);
+        }
+      } catch (error) {
+        chainNote.textContent = "画面暂时没有取到。";
       }
     }
     if (!payload.tof_mm) {
@@ -258,13 +276,17 @@
   async function sendMillimeters(event) {
     event.preventDefault();
     const mm = document.getElementById("mm").value.trim();
-    const res = await fetch(api("/tof"), {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ mm: Number(mm) }),
-    });
-    const payload = await res.json().catch(() => ({}));
-    chainNote.textContent = res.ok ? "这个数已经收下。" : payload.error || "这个数没有收下。";
-    refreshChain();
+    try {
+      const res = await fetch(api("/tof"), {
+        method: "POST",
+        headers: { ...authHeaders(), "Content-Type": "application/json" },
+        body: JSON.stringify({ mm: Number(mm) }),
+      });
+      const payload = await res.json().catch(() => ({}));
+      chainNote.textContent = res.ok ? "这个数已经收下。" : payload.error || payload.detail || "这个数没有收下。";
+      refreshChain();
+    } catch (error) {
+      chainNote.textContent = "测距没有送到，请检查连接。";
+    }
   }
 })();

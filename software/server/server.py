@@ -18,7 +18,7 @@ from minicpmo_runner import (
     sanitize_guidance,
 )
 from services.asr import ASRHandler
-from services.bench_chain import ChainDesk
+from services.bench_chain import ChainDesk, MAX_JPEG_BYTES
 from services.chat_turns import ChatTurnStore
 from services.collab import CONFLICT_LINE, route_name, speak_this_turn
 from services.detail import detail_topic
@@ -146,28 +146,48 @@ def create_app(
             "bench_ui": os.path.isfile(os.path.join(BENCH_DIR, "index.html")),
         }
 
+    async def chain_body(request: Request, limit: int) -> bytes:
+        chunks = []
+        total = 0
+        async for chunk in request.stream():
+            total += len(chunk)
+            if total > limit:
+                raise HTTPException(status_code=413, detail="上传内容过大")
+            chunks.append(chunk)
+        return b"".join(chunks)
+
     @app.post("/frame")
-    async def bench_frame(request: Request):
-        body = await request.body()
+    async def bench_frame(request: Request,
+                          x_app_token: str = Header(default="", alias="X-App-Token"),
+                          authorization: str = Header(default="")):
+        verify_token(x_app_token, authorization)
+        body = await chain_body(request, MAX_JPEG_BYTES + 65536)
         code, payload = chain.put_frame(body, request.headers.get("content-type", ""))
         return JSONResponse(status_code=code, content=payload)
 
     @app.post("/tof")
-    async def bench_tof(request: Request):
-        body = await request.body()
+    async def bench_tof(request: Request,
+                        x_app_token: str = Header(default="", alias="X-App-Token"),
+                        authorization: str = Header(default="")):
+        verify_token(x_app_token, authorization)
+        body = await chain_body(request, 1024)
         code, payload = chain.put_tof(body)
         return JSONResponse(status_code=code, content=payload)
 
     @app.get("/status")
-    def bench_status():
+    def bench_status(x_app_token: str = Header(default="", alias="X-App-Token"),
+                     authorization: str = Header(default="")):
+        verify_token(x_app_token, authorization)
         return chain.status()
 
     @app.get("/frame.jpg")
-    def bench_latest_frame():
+    def bench_latest_frame(x_app_token: str = Header(default="", alias="X-App-Token"),
+                           authorization: str = Header(default="")):
+        verify_token(x_app_token, authorization)
         jpeg = chain.latest_jpeg()
         if not jpeg:
             return JSONResponse(status_code=404, content={"error": "还没看到画面"})
-        return Response(content=jpeg, media_type="image/jpeg")
+        return Response(content=jpeg, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
 
     @app.get("/models")
     def models(

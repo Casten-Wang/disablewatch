@@ -146,3 +146,7 @@ button.text {
 code {
   color: #f4f7fb;
 }
+
+[hidden] {
+  display: none !important;
+}

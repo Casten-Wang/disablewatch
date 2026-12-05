@@ -106,7 +106,7 @@ def parse_mm(body: bytes) -> Optional[int]:
         text = "" if raw is None else str(raw).strip()
     try:
         value = int(float(text))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
     if value <= 0 or value > 8000:
         return None
