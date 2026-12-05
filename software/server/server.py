@@ -8,6 +8,7 @@ import tempfile
 import time
 from collections import defaultdict
 from typing import Dict, Optional
+from urllib.parse import urlsplit
 
 from fastapi import FastAPI, File, Form, Header, HTTPException, Request, UploadFile
 from fastapi.responses import RedirectResponse, Response
@@ -20,9 +21,10 @@ from minicpmo_runner import (
     sanitize_chat,
     sanitize_guidance,
 )
-from services.asr import ASRHandler
+from services.asr import ASRHandler, ASRServiceError
 from services.chat_turns import ChatTurnStore
-from services.collab import CONFLICT_LINE, route_name, speak_this_turn
+from services.collab import CONFLICT_LINE, select_route, speak_this_turn
+from services.safety_review import SafetyReviewer, UNCONFIRMED, needs_review
 from services.detail import detail_topic
 from services.tts import SpeechFailed, SpeechUnavailable, synthesize_speech
 from services.fusion import directions_conflict, stabilize_live_result
@@ -59,6 +61,7 @@ ASR_LOCKS: Dict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
 LIVE_LAST: Dict[str, Dict[str, str]] = {}
 VISUAL_TURNS: Dict[str, Dict[str, Dict[str, object]]] = {}
 TURN_CLOCK: Dict[str, int] = {}
+NEXT_ROUTE: Dict[str, str] = {}
 TASK_STORE: Optional[TaskMemoryStore] = None
 GLASSES_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static", "glasses")
 PHONE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static", "phone")
@@ -149,7 +152,7 @@ def _prune_session_maps(max_keys: int = 256) -> None:
         key for locks in (INFER_LOCKS, SECOND_LOCKS, ASR_LOCKS)
         for key, lock in locks.items() if lock.locked()
     }
-    for mapping in (LIVE_LAST, VISUAL_TURNS, TURN_CLOCK):
+    for mapping in (LIVE_LAST, VISUAL_TURNS, TURN_CLOCK, NEXT_ROUTE):
         for key in list(mapping):
             if len(mapping) <= max_keys:
                 break
@@ -194,6 +197,7 @@ def create_app(
     task_store: Optional[TaskMemoryStore] = None,
     long_memory: Optional[LongMemoryService] = None,
     monitor_store: Optional[MonitorStore] = None,
+    safety_reviewer: Optional[SafetyReviewer] = None,
 ) -> FastAPI:
     app = FastAPI(title="看见下一步 API", version="2.3.0")
     if app_token is None:
@@ -211,6 +215,7 @@ def create_app(
         monitor.close()
 
     chat_turns = ChatTurnStore()
+    reviewer = safety_reviewer or (None if getattr(runner, "mock", False) else SafetyReviewer(runner))
     cancelled_turns: Dict[str, int] = {}
 
     def clear_task(sid: str, key: str, turn: int) -> None:
@@ -301,7 +306,7 @@ def create_app(
             raise HTTPException(status_code=429, detail="上一帧仍在识别中，已丢弃本帧")
         if not lock.locked() and not secondary.locked():
             VISUAL_TURNS.pop(live_key, None)
-        route = route_name(lock.locked(), spoken)
+        route = select_route(lock.locked(), secondary.locked(), spoken, NEXT_ROUTE.get(live_key, "model1"))
         if route == "drop":
             monitor.record_drop(reason="route_drop", mode=infer_mode, spoken_text=spoken, image_meta=image_meta, session_id=sid)
             raise HTTPException(status_code=429, detail="上一帧仍在识别中，已丢弃本帧")
@@ -310,9 +315,13 @@ def create_app(
             monitor.record_drop(reason="both_busy", mode=infer_mode, spoken_text=spoken, image_meta=image_meta, session_id=sid)
             raise HTTPException(status_code=429, detail="两路识别均忙，请稍后再说")
         await held.acquire()
+        if spoken:
+            NEXT_ROUTE[live_key] = "model1" if route == "model2" else "model2"
         _prune_session_maps()
         try:
             turn = _next_turn(live_key)
+            if spoken:
+                chat_turns.begin(live_key, spoken, turn)
             previous = memory_store.get(sid)
             uid = _scoped_user(user_id, memory_key, required=False)
             topic = detail_topic(spoken)
@@ -421,12 +430,10 @@ def create_app(
                             await asyncio.to_thread(
                                 runner.chat_reply,
                                 spoken,
-                                chat_turns.recent(sid),
+                                chat_turns.recent(live_key, exclude_turn=turn),
                                 str(web_notes or "")[:160],
                             )
                         )
-                        if chat_speech:
-                            chat_turns.append(sid, spoken, chat_speech)
                     else:
                         chat_speech = ""
                     parsed_chat = {
@@ -491,6 +498,33 @@ def create_app(
                         detail=topic if kind == "task" else "",
                         fresh=kind == "task" and revision.decision == "new",
                     )
+                safety = {"status": "not_required", "approved": None}
+                if reviewer is not None and result.status == "ok" and result.parsed and needs_review(result.parsed, spoken, model_text):
+                    # Release the generating lane before waiting on the opposite
+                    # lane: two simultaneous safety replies cannot deadlock.
+                    held.release()
+                    held = None
+                    reviewing_lock = lock if route == "model2" else secondary
+                    reviewing_route = "model1" if route == "model2" else "model2"
+                    try:
+                        await asyncio.wait_for(reviewing_lock.acquire(), timeout=6)
+                    except asyncio.TimeoutError:
+                        safety = {"status": "unavailable", "approved": False, "reviewer": reviewing_route}
+                    else:
+                        try:
+                            if not tmp_path:
+                                with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
+                                    tmp.write(content)
+                                    tmp_path = tmp.name
+                            safety = await asyncio.to_thread(reviewer.review, tmp_path, dict(result.parsed), spoken, reviewing_route)
+                        finally:
+                            reviewing_lock.release()
+                    if safety.get("approved") is not True:
+                        result.parsed.update(speech=UNCONFIRMED, action=UNCONFIRMED,
+                                             direction="未确定", confidence="low", target_visible=False,
+                                             risk_level="high")
+                    current = turn == TURN_CLOCK.get(live_key)
+                    in_current_generation = turn >= cancelled_turns.get(live_key, 0)
                 highlights = []
                 if current and uid and result.parsed:
                     rejected = previous.target if previous and (is_negation(spoken) or model_stop) else ""
@@ -583,6 +617,12 @@ def create_app(
                     int(other.get("turn") or 0) if other else 0,
                     conflict,
                 )
+                if safety.get("approved") is False and result.parsed is not None:
+                    result.parsed.update(speech=UNCONFIRMED, action=UNCONFIRMED, direction="未确定",
+                                         confidence="low", risk_level="high", target_visible=False)
+                    result.raw_answer = ""
+                if spoken and in_current_generation and result.status == "ok" and result.parsed:
+                    chat_turns.complete(live_key, result.parsed.get("speech") or "", turn)
                 parsed_out = result.parsed or {}
                 monitor.record_infer(
                     status=result.status,
@@ -608,6 +648,7 @@ def create_app(
                 )
                 return {
                     "status": result.status,
+                    "safety_review": safety,
                     "result": result.parsed,
                     "raw_answer": result.raw_answer,
                     "error": result.error,
@@ -658,7 +699,8 @@ def create_app(
                 if tmp_path and os.path.exists(tmp_path):
                     os.unlink(tmp_path)
         finally:
-            held.release()
+            if held is not None:
+                held.release()
 
     @app.post("/tts")
     async def tts(
@@ -694,6 +736,7 @@ def create_app(
     @app.post("/asr")
     async def transcribe_audio(
         audio: UploadFile = File(...),
+        session_id: str = Form(""),
         x_app_token: str = Header(default="", alias="X-App-Token"),
         authorization: str = Header(default=""),
     ):
@@ -706,7 +749,7 @@ def create_app(
         content = await _read_limited(audio, asr_limit, "音频过大，请缩短录音后重试")
         if not content:
             raise HTTPException(status_code=400, detail="音频为空")
-        lock = ASR_LOCKS[token_id]
+        lock = ASR_LOCKS[_device_key(token_id, session_id[:128]) if session_id else token_id]
         if lock.locked():
             raise HTTPException(status_code=429, detail="上一段语音仍在识别中，请稍后重试")
         async with lock:
@@ -720,6 +763,11 @@ def create_app(
                     audio_kb=len(content) / 1024.0,
                 )
                 return out
+            except ASRServiceError as exc:
+                monitor.record_asr(status="error", latency_ms=int((time.perf_counter() - asr_started) * 1000),
+                                   audio_kb=len(content) / 1024.0, error=exc.code)
+                raise HTTPException(status_code=429 if exc.code == "asr_rate_limited" else 503,
+                                    detail={"code": exc.code, "message": str(exc)}) from exc
             except Exception as exc:
                 monitor.record_asr(
                     status="error",
@@ -880,13 +928,6 @@ def _build_asr_handler(runner: MiniCPMOAccessibilityRunner) -> ASRHandler:
     if runner.mock:
         return ASRHandler(mock=True)
     explicit_base = os.getenv("ASR_API_BASE_URL", "").strip()
-    if explicit_base:
-        return ASRHandler(
-            mock=False,
-            base_url=explicit_base,
-            api_key=os.getenv("ASR_API_KEY", ""),
-            model=os.getenv("ASR_MODEL", "whisper-1"),
-        )
     model_base = os.getenv("MODEL_API_BASE_URL", "").strip()
     model_key = os.getenv("MODEL_API_KEY", "").strip()
     if not model_base:
@@ -897,21 +938,22 @@ def _build_asr_handler(runner: MiniCPMOAccessibilityRunner) -> ASRHandler:
         if profile is not None:
             model_base = profile.base_url
             model_key = model_key or profile.api_key
-    if model_base and model_key and "siliconflow" in model_base:
-        return ASRHandler(
-            mock=False,
-            base_url=model_base,
-            api_key=model_key,
-            model=os.getenv("ASR_MODEL", "").strip() or "FunAudioLLM/SenseVoiceSmall",
-        )
-    if model_base and model_key and "xiaomimimo.com" in model_base:
-        return ASRHandler(
-            mock=False,
-            base_url=model_base,
-            api_key=model_key,
-            model="mimo-v2.5-asr",
-            provider="mimo",
-        )
+    base = explicit_base or model_base
+    host = urlsplit(base).hostname or ""
+    silicon = host in {"api.siliconflow.cn", "api.siliconflow.com"}
+    mimo = host == "api.xiaomimimo.com"
+    same_origin = bool(base and model_base) and urlsplit(base).netloc == urlsplit(model_base).netloc and urlsplit(base).scheme == urlsplit(model_base).scheme
+    key = os.getenv("ASR_API_KEY", "").strip()
+    if not key and (not explicit_base or same_origin):
+        key = model_key
+    model = os.getenv("ASR_MODEL", "").strip()
+    if silicon and (not model or model == "whisper-1"):
+        model = "FunAudioLLM/SenseVoiceSmall"
+    elif mimo:
+        model = model or "mimo-v2.5-asr"
+    if explicit_base or ((silicon or mimo) and key):
+        return ASRHandler(mock=False, base_url=base, api_key=key,
+                          model=model or "whisper-1", provider="mimo" if mimo else "")
     return ASRHandler(mock=False, base_url="")
 
 

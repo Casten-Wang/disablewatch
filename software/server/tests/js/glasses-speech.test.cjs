@@ -39,8 +39,10 @@ function harness() {
   const storage = new Map();
   let stops = 0, microphoneRequests = 0, intervals = 0;
   const node = id => {
-    if (!nodes.has(id)) nodes.set(id, {value: '', dataset: {}, textContent: '',
-      addEventListener() {}, classList: {add() {}, remove() {}},
+    if (!nodes.has(id)) nodes.set(id, {value: '', dataset: {}, textContent: '', clientWidth: 340,
+      listeners: new Map(), addEventListener(name, callback) {
+        const rows = this.listeners.get(name) || []; rows.push(callback); this.listeners.set(name, rows);
+      }, classList: {add() {}, remove() {}},
       replaceChildren() {}, appendChild() {}, removeAttribute() {}, focus() {}});
     return nodes.get(id);
   };
@@ -63,7 +65,7 @@ function harness() {
   let source = fs.readFileSync(path.join(__dirname, '../../static/glasses/app.js'), 'utf8');
   // Disable only automatic page startup; exercise the original closure functions.
   source = source.replace(/  readStoredNotes\(\);\r?\n  setMode\("idle"\);[\s\S]*?if \(assignedTask\(\)\) \{[\s\S]*?\r?\n  \}/, '');
-  source = source.replace(/\}\)\(\);\s*$/, 'globalThis.api = {state, startBrowserSpeech, endTalk, cancelTask, captureAndInfer, handlePayload, enterVisionMode, exitToIdle, runPreciseConfirm, handleGestureSwipe, beginTalk, setMode};})();');
+  source = source.replace(/\}\)\(\);\s*$/, 'globalThis.api = {state, startBrowserSpeech, endTalk, finishTalk, transcribeRecording, reportSpeechFailure, cancelTask, captureAndInfer, handlePayload, enterVisionMode, exitToIdle, runPreciseConfirm, handleGestureSwipe, beginTalk, setMode};})();');
   vm.runInNewContext(source, context);
   return {...context.api, timers, node, setFetch: fn => {context.fetch = fn;}, stops: () => stops,
     microphoneRequests: () => microphoneRequests, intervals: () => intervals,
@@ -119,6 +121,70 @@ test('restarting browser recognition preserves the earlier words', () => {
   h.timers.find(t => t.delay === 200).fn();
   rec.onresult({results: [[{transcript: '无糖可乐'}]]});
   assert.equal(rec._text, '帮我找无糖可乐');
+});
+
+test('provider authentication failure is not reported as unrecognized speech', async () => {
+  const h = harness();
+  h.setFetch(async () => ({ok: false, status: 503, json: async () => ({detail: {
+    code: 'asr_auth_failed', message: '语音识别服务鉴权失败。'}})}));
+  await assert.rejects(h.transcribeRecording(new Blob(['audio'])), error =>
+    error.code === 'asr_auth_failed' && !error.message.includes('没听清'));
+  h.state.recording = true;
+  await h.reportSpeechFailure('asr_auth_failed', '语音识别服务鉴权失败。');
+  assert.equal(h.node('status').textContent, '语音服务不可用');
+  assert.equal(h.state.recording, false);
+});
+
+test('an older model response cannot end a newer recording', async () => {
+  const h = harness();
+  let release;
+  h.state.running = true;
+  h.state.recording = true;
+  h.state.voiceTurn = 1;
+  h.node('preview').videoWidth = 640;
+  h.node('preview').videoHeight = 480;
+  h.setFetch(async url => url === '/infer'
+    ? new Promise(resolve => {release = () => resolve({ok: true, json: async () => ({
+        status: 'ok', result: {speech: '旧回答'}, task: {}})});})
+    : {ok: false});
+  const first = h.finishTalk('第一句');
+  await new Promise(setImmediate);
+  assert.equal(h.state.recording, false);
+  h.state.voiceTurn = 2;
+  h.state.recording = true;
+  h.setMode('voice');
+  release();
+  await first;
+  assert.equal(h.state.recording, true);
+  assert.equal(h.state.mode, 'voice');
+  assert.notEqual(h.node('speech').textContent, '旧回答');
+});
+
+test('a third sentence waits for a free lane instead of being silently dropped', async () => {
+  const h = harness();
+  const releases = [];
+  h.state.running = true;
+  h.node('preview').videoWidth = 640;
+  h.node('preview').videoHeight = 480;
+  h.setFetch(async url => url === '/infer'
+    ? new Promise(resolve => releases.push(() => resolve({ok: true, json: async () => ({
+        status: 'ok', state_current: false, speak: false})})))
+    : {ok: false});
+  const first = h.captureAndInfer('precise', '第一句');
+  const second = h.captureAndInfer('precise', '第二句');
+  await new Promise(setImmediate);
+  await h.captureAndInfer('precise', '第三句');
+  assert.equal(releases.length, 2);
+  assert.equal(h.state.pendingSpeech.length, 1);
+  releases[0]();
+  await first;
+  await new Promise(setImmediate);
+  assert.equal(releases.length, 3);
+  assert.equal(h.state.pendingSpeech.length, 0);
+  releases[1]();
+  releases[2]();
+  await second;
+  await new Promise(setImmediate);
 });
 
 test('silent cancellation stops speech recognition and keeps the microphone closed', async () => {
@@ -211,4 +277,54 @@ test('four-state gesture transitions follow idle <-> vision -> precise -> vision
   await h.handleGestureSwipe('down');
   assert.equal(h.state.mode, 'idle');
   assert.equal(h.state.running, false);
+});
+
+function dispatchPointer(h, type, x, y, target = h.node('surface')) {
+  const event = {pointerId: 1, pointerType: 'touch', isPrimary: true,
+    clientX: x, clientY: y, target, cancelable: true, preventDefault() {}};
+  for (const listener of h.node('phone-screen').listeners.get(type) || []) listener(event);
+}
+
+test('a short phone swipe triggers once before release while jitter stays a tap', async () => {
+  const h = harness();
+  let inferences = 0;
+  h.state.running = true;
+  h.state.mode = 'vision';
+  h.node('preview').videoWidth = 640;
+  h.node('preview').videoHeight = 480;
+  h.setFetch(async () => {inferences++; return {ok: true, json: async () => ({status: 'ok', state_current: false})};});
+  dispatchPointer(h, 'pointerdown', 100, 200);
+  dispatchPointer(h, 'pointermove', 103, 174);
+  await new Promise(setImmediate);
+  assert.equal(inferences, 1);
+  dispatchPointer(h, 'pointerup', 103, 174);
+  await new Promise(setImmediate);
+  assert.equal(inferences, 1);
+  dispatchPointer(h, 'pointerdown', 100, 200);
+  dispatchPointer(h, 'pointermove', 104, 192);
+  dispatchPointer(h, 'pointerup', 104, 192);
+  assert.equal(inferences, 1);
+});
+
+test('right swipe cancels the search and controls do not trigger screen gestures', async () => {
+  const h = harness();
+  let cancels = 0;
+  h.state.running = true;
+  h.state.mode = 'vision';
+  h.state.mainTask = '找可乐';
+  h.setFetch(async url => {
+    if (url === '/task/cancel') {cancels++; return {ok: true, json: async () => ({})};}
+    return {ok: false};
+  });
+  dispatchPointer(h, 'pointerdown', 100, 200);
+  dispatchPointer(h, 'pointermove', 128, 202);
+  dispatchPointer(h, 'pointerup', 128, 202);
+  await new Promise(setImmediate);
+  assert.equal(cancels, 1);
+  assert.equal(h.state.mainTask, '');
+  const control = {closest: () => ({})};
+  dispatchPointer(h, 'pointerdown', 100, 200, control);
+  dispatchPointer(h, 'pointermove', 160, 200, control);
+  dispatchPointer(h, 'pointerup', 160, 200, control);
+  assert.equal(cancels, 1);
 });

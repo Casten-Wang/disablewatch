@@ -1,11 +1,11 @@
 (function () {
   const LIVE_MS = 2500;
   const SPEAK_GAP_MS = 4000;
-  const SWIPE_THRESHOLD = 45;
-  const UP_COOLDOWN_MS = 600;
+  const SWIPE_THRESHOLD = 24;
+  const UP_COOLDOWN_MS = 300;
   const DEFAULT_QUESTION = "请判断当前是否安全，并告诉我目标在哪个方向。";
   const SAFETY = "朝前看，我说哪边、近不近。";
-  const SILENCE_MS = 200;
+  const SILENCE_MS = 600;
   const MODE_LABELS = {
     idle: "待机",
     vision: "视觉识别",
@@ -69,6 +69,9 @@
     silence: null,
     listenTimer: null,
     audioCtx: null,
+    voiceTurn: 0,
+    lastSpeechFailure: "",
+    pendingSpeech: [],
   };
 
   dropUnchosenRemoteApi();
@@ -330,7 +333,13 @@
 
   async function cancelTask() {
     state.taskEpoch += 1;
+    state.voiceTurn += 1;
+    state.pendingSpeech = [];
     state.cancelling = true;
+    if (state.ending) await finishTalk(null);
+    else if (state.recording) await endTalk(true);
+    state.holdToken = null;
+    state.holding = false;
     const body = new FormData();
     body.append("session_id", state.sessionId || "");
     try {
@@ -417,6 +426,7 @@
   }
 
   async function speak(text) {
+    if (state.recording) return;
     const spoken = String(text || "").trim().slice(0, 200);
     if (!spoken) return;
     stopSpeak();
@@ -524,9 +534,12 @@
       if (state.mode === "idle") return enterVisionMode({ announce: true });
       if (state.mode === "vision") return runPreciseConfirm();
     } else if (direction === "down") {
-      if (state.mode === "vision" || state.mode === "precise") {
+      if (state.mode === "vision" || state.mode === "precise" || state.mode === "voice") {
         return exitToIdle({ announce: true });
       }
+    } else if (direction === "right" && state.mode !== "idle") {
+      hapticPulse(40);
+      return cancelTask();
     }
     return null;
   }
@@ -539,6 +552,16 @@
     let wheelResetTimer = null;
     let wheelCooldownUntil = 0;
 
+    const threshold = () => Math.max(20, Math.min(32, Math.round((screen.clientWidth || 340) * 0.07)));
+    const directionOf = (dx, dy) => {
+      const x = Math.abs(dx);
+      const y = Math.abs(dy);
+      const minimum = threshold();
+      if (x >= minimum && x >= y * 1.05) return dx < 0 ? "left" : "right";
+      if (y >= minimum && y >= x * 1.05) return dy < 0 ? "up" : "down";
+      return "";
+    };
+
     const isBlockedControl = (target) =>
       Boolean(
         target &&
@@ -548,6 +571,7 @@
 
     screen.addEventListener("pointerdown", (event) => {
       if (event.button !== 0 && event.pointerType === "mouse") return;
+      if (event.isPrimary === false || active) return;
       if (isBlockedControl(event.target)) return;
       active = {
         pointerId: event.pointerId,
@@ -570,13 +594,17 @@
       if (Math.abs(dx) > 6 || Math.abs(dy) > 6) {
         if (event.cancelable) event.preventDefault();
       }
-      if (!active.voiceActive && state.mode === "vision" && dx <= -SWIPE_THRESHOLD && Math.abs(dx) > Math.abs(dy) * 1.2) {
+      const direction = directionOf(dx, dy);
+      if (direction === "left" && state.mode === "vision") {
         active.voiceActive = true;
         active.handled = true;
         setMode("voice");
         hapticPulse(30);
         ensureAudioContext();
         beginTalk({ holdToRelease: true });
+      } else if (direction && direction !== "left") {
+        active.handled = true;
+        handleGestureSwipe(direction);
       }
     };
 
@@ -591,19 +619,18 @@
       if (current.handled) return;
       const dx = event.clientX - current.startX;
       const dy = event.clientY - current.startY;
-      if (Math.abs(dy) >= SWIPE_THRESHOLD && Math.abs(dy) >= Math.abs(dx) * 1.1) {
-        handleGestureSwipe(dy < 0 ? "up" : "down");
-      }
+      const direction = directionOf(dx, dy);
+      if (direction && direction !== "left") handleGestureSwipe(direction);
     };
 
     const cancelGesture = (event) => {
       if (!active || active.pointerId !== event.pointerId) return;
       const wasVoice = active.voiceActive;
       active = null;
-      if (wasVoice) endTalk(false);
+      if (wasVoice) endTalk(true);
     };
 
-    screen.addEventListener("pointermove", onPointerMove);
+    screen.addEventListener("pointermove", onPointerMove, { passive: false });
     screen.addEventListener("pointerup", finishGesture);
     screen.addEventListener("pointercancel", cancelGesture);
     window.addEventListener("pointermove", onPointerMove);
@@ -617,18 +644,19 @@
         if (event.cancelable) event.preventDefault();
         const now = Date.now();
         if (now < wheelCooldownUntil) return;
-        wheelSumY += event.deltaY || 0;
-        wheelSumX += event.deltaX || 0;
+        const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? (screen.clientHeight || 600) : 1;
+        wheelSumY += (event.deltaY || 0) * unit;
+        wheelSumX += (event.deltaX || 0) * unit;
         if (wheelResetTimer) clearTimeout(wheelResetTimer);
         wheelResetTimer = setTimeout(() => {
           wheelSumY = 0;
           wheelSumX = 0;
-        }, 180);
-        if (Math.abs(wheelSumY) >= 60 && Math.abs(wheelSumY) >= Math.abs(wheelSumX) * 1.2) {
+        }, 140);
+        if (Math.abs(wheelSumY) >= SWIPE_THRESHOLD + 12 && Math.abs(wheelSumY) >= Math.abs(wheelSumX) * 1.05) {
           const dir = wheelSumY > 0 ? "up" : "down";
           wheelSumY = 0;
           wheelSumX = 0;
-          wheelCooldownUntil = now + 800;
+          wheelCooldownUntil = now + 400;
           handleGestureSwipe(dir);
         }
       },
@@ -639,6 +667,7 @@
   function stopAssist() {
     state.mediaEpoch += 1;
     state.running = false;
+    state.pendingSpeech = [];
     stopLiveTimer();
     stopSpeak();
     if (state.recording || state.holding) endTalk(true);
@@ -691,14 +720,24 @@
     });
   }
 
-  async function captureAndInfer(mode, spokenText) {
+  async function captureAndInfer(mode, spokenText, queuedTurn) {
     const spoken = spokenText || "";
     if (!state.running || state.recording || state.cancelling) return;
+    if (spoken && queuedTurn === undefined && (state.inflightCount >= 2 || state.pendingSpeech.length)) {
+      if (state.pendingSpeech.length >= 3) {
+        setStatus("正在处理前面的话", "我还在处理前面的话，请稍等。");
+        return;
+      }
+      state.pendingSpeech.push({text: spoken, turn: state.voiceTurn, epoch: state.taskEpoch});
+      drainSpeechQueue();
+      return;
+    }
     if (state.inferring && mode !== "precise") return;
     if (!els.preview.videoWidth) return;
     state.inflightCount += 1;
     state.inferring = state.inflightCount > 0;
     const epoch = state.taskEpoch;
+    const voiceTurn = queuedTurn === undefined ? state.voiceTurn : queuedTurn;
     const hunting = shortGoal(state.mainTask);
     if (mode === "precise") {
       setStatus(hunting ? `正在帮你找${hunting}` : "再看一眼");
@@ -727,9 +766,9 @@
       if (res.status === 429) return;
       const payload = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(payload.detail || `识别失败 ${res.status}`);
-      if (epoch === state.taskEpoch) handlePayload(payload, mode);
+      if (epoch === state.taskEpoch && voiceTurn === state.voiceTurn && !state.recording) handlePayload(payload, mode);
     } catch (error) {
-      if (epoch === state.taskEpoch && mode === "precise") {
+      if (epoch === state.taskEpoch && voiceTurn === state.voiceTurn && !state.recording && mode === "precise") {
         const message = error.message || "识别失败";
         setStatus("识别失败", message);
         await speak(message);
@@ -737,6 +776,15 @@
     } finally {
       state.inflightCount = Math.max(0, state.inflightCount - 1);
       state.inferring = state.inflightCount > 0;
+      drainSpeechQueue();
+    }
+  }
+
+  function drainSpeechQueue() {
+    if (!state.running || state.recording || state.cancelling) return;
+    while (state.pendingSpeech.length && state.inflightCount < 2) {
+      const next = state.pendingSpeech.shift();
+      if (next.epoch === state.taskEpoch) captureAndInfer("precise", next.text, next.turn);
     }
   }
 
@@ -896,7 +944,7 @@
     }
     setMicLine("正在连接麦克风", false);
     try {
-      const audioStream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+      const audioStream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }, video: false });
       if (epoch !== state.mediaEpoch) {
         audioStream.getTracks().forEach((track) => track.stop());
         return false;
@@ -961,7 +1009,8 @@
   }
 
   async function beginTalk(options) {
-    if (state.recording || state.holding) return;
+    if (state.recording || state.holding || state.cancelling) return;
+    state.voiceTurn += 1;
     stopSpeak();
     const holdToRelease = Boolean(options && options.holdToRelease);
     const token = {};
@@ -1218,10 +1267,13 @@
     }
     releaseTalkButton();
     if (!state.recording || state.ending) return;
+    const voiceTurn = state.voiceTurn;
+    const mediaEpoch = state.mediaEpoch;
     state.ending = true;
     setStatus("正在识别", "正在识别刚才的话。");
     const browserText = await stopBrowserSpeech();
     const blob = await takeRecording();
+    if (voiceTurn !== state.voiceTurn || mediaEpoch !== state.mediaEpoch) return;
     if (silent) {
       finishTalk(null);
       return;
@@ -1238,28 +1290,54 @@
     try {
       wav = await blobToWav(blob);
     } catch (error) {
-      finishTalk("");
+      await reportSpeechFailure("audio_format", "录音格式无法读取，请重试。");
       return;
     }
     try {
-      const body = new FormData();
-      body.append("audio", wav, "speech.wav");
-      const res = await fetch(apiUrl("/asr"), { method: "POST", headers: headers(), body });
-      const payload = await res.json().catch(() => ({}));
-      if (res.status === 401) {
-        setStatus("口令不对", "请在设置里填写使用密码。");
-        finishTalk(null);
-        return;
-      }
-      if (!res.ok) throw new Error(payload.detail || "没听清");
-      finishTalk(String(payload.text || "").trim());
+      const text = await transcribeRecording(wav);
+      if (voiceTurn !== state.voiceTurn || mediaEpoch !== state.mediaEpoch) return;
+      state.lastSpeechFailure = "";
+      await finishTalk(text);
     } catch (error) {
-      finishTalk("");
+      if (voiceTurn !== state.voiceTurn || mediaEpoch !== state.mediaEpoch) return;
+      await reportSpeechFailure(error.code || "asr_network", error.message || "语音服务连接失败，请稍后重试。");
+    }
+  }
+
+  async function transcribeRecording(wav) {
+    const body = new FormData();
+    body.append("audio", wav, "speech.wav");
+    body.append("session_id", state.sessionId);
+    const res = await fetch(apiUrl("/asr"), { method: "POST", headers: headers(), body });
+    const payload = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      const detail = payload.detail;
+      const error = new Error(detail && typeof detail === "object"
+        ? detail.message || "语音识别服务暂时不可用。" : "语音识别服务暂时不可用，请稍后重试。");
+      error.code = detail && typeof detail === "object" ? detail.code : `asr_http_${res.status}`;
+      throw error;
+    }
+    return String(payload.text || "").trim();
+  }
+
+  async function reportSpeechFailure(code, message) {
+    const voiceTurn = state.voiceTurn;
+    const mediaEpoch = state.mediaEpoch;
+    await finishTalk(null);
+    if (voiceTurn !== state.voiceTurn || mediaEpoch !== state.mediaEpoch || state.recording) return;
+    setStatus("语音服务不可用", message);
+    setMicLine(message, true);
+    // A provider outage is not a request for the user to keep repeating words.
+    if (state.lastSpeechFailure !== code) {
+      state.lastSpeechFailure = code;
+      await speak(message);
     }
   }
 
   async function finishTalk(text) {
     if (!state.recording && !state.ending) return;
+    const voiceTurn = state.voiceTurn;
+    const mediaEpoch = state.mediaEpoch;
     state.ending = false;
     state.recording = false;
     state.holding = false;
@@ -1289,6 +1367,7 @@
       if (!text) {
         setStatus("没听清", "没听清，请再说一次。");
         await speak("没听清，请再说一次。");
+        if (voiceTurn !== state.voiceTurn || mediaEpoch !== state.mediaEpoch || state.recording) return;
         if (state.running) {
           setMode("vision");
           startLiveTimer(true);
@@ -1299,7 +1378,13 @@
       }
       showHeard(text);
       setStatus(`听到：${text}`, `听到：${text}，正在处理`);
+      // Re-open input before awaiting the model: another sentence can use lane 2.
+      if (state.running) {
+        setMode("vision");
+        startLiveTimer(true);
+      }
       await captureAndInfer("precise", text);
+      if (voiceTurn !== state.voiceTurn || mediaEpoch !== state.mediaEpoch || state.recording || state.ending) return;
       state.holdLiveSpeech = Date.now() + 4000;
       if (state.running) {
         setMode("vision");
@@ -1308,7 +1393,7 @@
         setMode("idle");
       }
     } finally {
-      if (state.running && !state.recording) openMic({ announce: false });
+      if (voiceTurn === state.voiceTurn && mediaEpoch === state.mediaEpoch && state.running && !state.recording) openMic({ announce: false });
     }
   }
 

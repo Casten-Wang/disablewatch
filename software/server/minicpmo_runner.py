@@ -165,9 +165,10 @@ class MiniCPMOAccessibilityRunner:
         prompt = (
             "根据用户这句话判断用意。只输出一行 JSON，不要解释。\n"
             '{"kind":"task|chat","intent":"找东西|指路|看价格|看障碍|问以前|先停下|其他",'
-            '"target":"短目标或空","summary":"一句口语"}\n'
+            '"target":"短目标或空","summary":"一句口语","safety_related":false}\n'
             "task 只用于找东西、指路、看价格、看障碍。问好、解释、为什么、什么意思、天气、新闻、今天发生的事是 chat。\n"
             "指路是问往哪边走、出入口或收银台在哪一侧，不是过马路。\n"
+            "涉及移动、交通、障碍、药品、火电、受伤等人身安全建议时，safety_related 必须为 true；普通闲聊为 false。\n"
             f"用户说：{spoken[:80]}"
         )
         try:
