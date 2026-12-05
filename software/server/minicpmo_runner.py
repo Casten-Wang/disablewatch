@@ -245,15 +245,10 @@ class MiniCPMOAccessibilityRunner:
         extra_prompt: str = "",
     ) -> InferenceResult:
         if self.mock:
-            parsed = apply_distance_band(
-                humanize_search_speech(
-                    normalize_result(_mock_vision_result(question, extra_prompt)),
-                    intent=detect_intent(question),
-                    target=_product_target(question) if detect_intent(question) == "find_product" else "",
-                    main_task=question,
-                ),
-                distance_band,
-            )
+            parsed = normalize_result(_mock_vision_result(question, extra_prompt))
+            parsed["speech"] = ""
+            parsed["action"] = ""
+            parsed = apply_distance_band(parsed, distance_band)
             answer = json.dumps(parsed, ensure_ascii=False)
             return InferenceResult(
                 answer=answer,
@@ -565,8 +560,7 @@ def _mock_vision_result(question: str, extra_prompt: str = "") -> Dict[str, Any]
             "obstacles": ["展示架"],
             "risk_level": "medium",
             "confidence": "medium",
-            "action": "往右前方走，先注意面前的展示架。",
-            "speech": "往右前方走，先注意面前的展示架。",
+            "anchor": "",
         }
     if intent == "find_product" and goal:
         return {
@@ -583,8 +577,6 @@ def _mock_vision_result(question: str, extra_prompt: str = "") -> Dict[str, Any]
             "level": "手高这一层",
             "slot": "中间",
             "place_index": 0,
-            "action": f"正在帮你找{goal}。在你正前方的货架，手高这一层，中间。",
-            "speech": f"正在帮你找{goal}。在你正前方的货架，手高这一层，中间。",
         }
     return {
         "intent": "find_entrance",
@@ -596,8 +588,7 @@ def _mock_vision_result(question: str, extra_prompt: str = "") -> Dict[str, Any]
         "obstacles": ["展示架"],
         "risk_level": "medium",
         "confidence": "medium",
-        "action": "入口位于右前方。前方有展示架，请停下确认通道后再缓慢靠近。",
-        "speech": "注意前方有展示架。入口在右前方，请先停下确认。",
+        "anchor": "",
     }
 
 

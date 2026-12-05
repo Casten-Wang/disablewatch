@@ -165,7 +165,7 @@ def create_app(
         session_id: str = Form(""),
         user_id: str = Form(""),
         spoken_text: str = Form(""),
-        # client=phone：图来自 WiFi 摄像头，这句话来自眼镜。字段和其它端一样。
+        # client=phone：图来自眼镜，这句话来自手机网页。字段和其它端一样。
         client: str = Form(""),
         x_app_token: str = Header(default="", alias="X-App-Token"),
         authorization: str = Header(default=""),
@@ -267,206 +267,206 @@ def create_app(
 
             tmp_path = ""
             try:
-                    if kind == "chat":
-                        if model_stop or is_negation(spoken):
-                            chat_speech = "先停一下，这个先不找。"
-                        elif spoken and not asking_past:
-                            chat_speech = sanitize_guidance(
-                                await asyncio.to_thread(runner.chat_reply, spoken, chat_turns.recent(sid))
-                            )
-                            if chat_speech:
-                                chat_turns.append(sid, spoken, chat_speech)
-                        else:
-                            chat_speech = ""
-                        parsed_chat = {
-                            "intent": revision.intent or "general_help",
-                            "scene": "",
-                            "target": revision.target or "",
-                            "direction": "未确定",
-                            "proximity": "无法判断",
-                            "text_reading": "",
-                            "obstacles": [],
-                            "risk_level": "low",
-                            "confidence": "low",
-                            "action": chat_speech,
-                            "speech": chat_speech,
-                            "distance_band": "无法判断",
-                            "main_task": revision.main_task or "",
-                        }
-                        result = InferenceResult(
-                            answer=chat_speech,
-                            raw_answer=chat_speech,
-                            parsed=parsed_chat,
-                            latency_ms=0,
-                            profile="chat",
-                            model="chat",
+                if kind == "chat":
+                    if model_stop or is_negation(spoken):
+                        chat_speech = "先停一下，这个先不找。"
+                    elif spoken and not asking_past:
+                        chat_speech = sanitize_guidance(
+                            await asyncio.to_thread(runner.chat_reply, spoken, chat_turns.recent(sid))
                         )
+                        if chat_speech:
+                            chat_turns.append(sid, spoken, chat_speech)
                     else:
-                        with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
-                            tmp.write(content)
-                            tmp_path = tmp.name
-                        result = await asyncio.to_thread(
-                            runner.infer_image,
-                            tmp_path,
-                            question_used,
-                            True,
-                            model_profile,
-                            model,
-                            infer_mode,
-                            distance_band,
-                            extra_prompt,
-                        )
-                    if result.parsed:
-                        result.parsed["task_decision"] = revision.decision
-                        if revision.target:
-                            result.parsed["target"] = revision.target
-                        elif str(result.parsed.get("target") or "") and "未确定" not in str(
-                            result.parsed.get("target")
-                        ):
-                            revision.target = str(result.parsed.get("target"))
-                        result.parsed["main_task"] = revision.main_task or result.parsed.get("target") or ""
-                    if kind == "watch" and result.parsed:
-                        result.parsed["main_task"] = ""
-                        result.parsed["intent"] = result.parsed.get("intent") or "general_help"
-                    if result.parsed and kind == "task":
-                        result.parsed = humanize_search_speech(
-                            result.parsed,
-                            intent=revision.intent,
-                            target=revision.target,
-                            main_task=revision.main_task,
-                            detail=topic,
-                            fresh=revision.decision == "new",
-                        )
-                    highlights = []
-                    if uid and result.parsed:
-                        rejected = previous.target if previous and (is_negation(spoken) or model_stop) else ""
-                        if kind == "task" or model_stop or is_negation(spoken):
-                            for key in ("speech", "action"):
-                                if result.parsed.get(key):
-                                    result.parsed[key] = scrub_speech(
-                                        str(result.parsed.get(key) or ""),
-                                        spoken,
-                                        [],
-                                        rejected_target=rejected,
-                                    )
-                        highlight_spoken = "不要了" if model_stop and not task_spoken else task_spoken
-                        highlights = build_highlights(
-                            highlight_spoken,
-                            revision.decision,
-                            revision.target,
-                            rejected_target=previous.target if previous else "",
-                        )
-                        long_term.remember(uid, highlights)
-                        if asking_past:
-                            local_lines = long_term.list_highlights(uid)
-                            past_lines = local_lines or long_term.recall(
-                                uid,
-                                spoken,
-                                revision.decision,
-                                spoken,
-                            )
-                            past = answer_recall(past_lines)
-                            for key in ("speech", "action"):
-                                result.parsed[key] = blend_recall(
-                                    past,
+                        chat_speech = ""
+                    parsed_chat = {
+                        "intent": revision.intent or "general_help",
+                        "scene": "",
+                        "target": revision.target or "",
+                        "direction": "未确定",
+                        "proximity": "无法判断",
+                        "text_reading": "",
+                        "obstacles": [],
+                        "risk_level": "low",
+                        "confidence": "low",
+                        "action": chat_speech,
+                        "speech": chat_speech,
+                        "distance_band": "无法判断",
+                        "main_task": revision.main_task or "",
+                    }
+                    result = InferenceResult(
+                        answer=chat_speech,
+                        raw_answer=chat_speech,
+                        parsed=parsed_chat,
+                        latency_ms=0,
+                        profile="chat",
+                        model="chat",
+                    )
+                else:
+                    with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
+                        tmp.write(content)
+                        tmp_path = tmp.name
+                    result = await asyncio.to_thread(
+                        runner.infer_image,
+                        tmp_path,
+                        question_used,
+                        True,
+                        model_profile,
+                        model,
+                        infer_mode,
+                        distance_band,
+                        extra_prompt,
+                    )
+                if result.parsed:
+                    result.parsed["task_decision"] = revision.decision
+                    if revision.target:
+                        result.parsed["target"] = revision.target
+                    elif str(result.parsed.get("target") or "") and "未确定" not in str(
+                        result.parsed.get("target")
+                    ):
+                        revision.target = str(result.parsed.get("target"))
+                    result.parsed["main_task"] = revision.main_task or result.parsed.get("target") or ""
+                if kind == "watch" and result.parsed:
+                    result.parsed["main_task"] = ""
+                    result.parsed["intent"] = result.parsed.get("intent") or "general_help"
+                if result.parsed and kind in {"task", "watch"}:
+                    result.parsed = humanize_search_speech(
+                        result.parsed,
+                        intent=revision.intent if kind == "task" else str(result.parsed.get("intent") or ""),
+                        target=revision.target if kind == "task" else "",
+                        main_task=revision.main_task if kind == "task" else "",
+                        detail=topic if kind == "task" else "",
+                        fresh=kind == "task" and revision.decision == "new",
+                    )
+                highlights = []
+                if uid and result.parsed:
+                    rejected = previous.target if previous and (is_negation(spoken) or model_stop) else ""
+                    if kind == "task" or model_stop or is_negation(spoken):
+                        for key in ("speech", "action"):
+                            if result.parsed.get(key):
+                                result.parsed[key] = scrub_speech(
                                     str(result.parsed.get(key) or ""),
+                                    spoken,
+                                    [],
+                                    rejected_target=rejected,
                                 )
-                    if infer_mode == "live" and kind in {"task", "watch"} and result.parsed:
-                        live_key = _device_key(token_id, sid)
-                        prev = LIVE_LAST.get(live_key) or {}
-                        result.parsed = stabilize_live_result(
-                            result.parsed,
-                            prev.get("direction", ""),
-                            prev.get("speech", ""),
-                        )
-                        LIVE_LAST[live_key] = {
-                            "direction": str(result.parsed.get("direction") or ""),
-                            "speech": str(result.parsed.get("speech") or result.parsed.get("action") or ""),
-                        }
-                    found = (
-                        bool(result.parsed)
-                        and kind == "task"
-                        and not topic
-                        and object_found(result.parsed, revision.intent)
+                    highlight_spoken = "不要了" if model_stop and not task_spoken else task_spoken
+                    highlights = build_highlights(
+                        highlight_spoken,
+                        revision.decision,
+                        revision.target,
+                        rejected_target=previous.target if previous else "",
                     )
-                    if found and result.parsed is not None:
-                        result.parsed["task_decision"] = "done"
-                    if kind == "task" and (task_spoken or revision.main_task):
-                        remembered = apply_revision(previous, revision, sid)
-                        remembered.done = bool(found) if task_spoken or found else bool(previous and previous.done)
-                        memory_store.save(remembered)
-                    if turn and result.parsed is not None:
-                        _remember_visual(
-                            live_key,
-                            route,
-                            turn,
-                            str(result.parsed.get("direction") or ""),
+                    long_term.remember(uid, highlights)
+                    if asking_past:
+                        local_lines = long_term.list_highlights(uid)
+                        past_lines = local_lines or long_term.recall(
+                            uid,
+                            spoken,
+                            revision.decision,
+                            spoken,
                         )
-                    other = _other_visual(live_key, route)
-                    conflict = bool(
-                        result.parsed
-                        and other
-                        and directions_conflict(
-                            str(result.parsed.get("direction") or ""),
-                            str(other.get("direction") or ""),
-                        )
+                        past = answer_recall(past_lines)
+                        for key in ("speech", "action"):
+                            result.parsed[key] = blend_recall(
+                                past,
+                                str(result.parsed.get(key) or ""),
+                            )
+                if infer_mode == "live" and kind in {"task", "watch"} and result.parsed:
+                    live_key = _device_key(token_id, sid)
+                    prev = LIVE_LAST.get(live_key) or {}
+                    result.parsed = stabilize_live_result(
+                        result.parsed,
+                        prev.get("direction", ""),
+                        prev.get("speech", ""),
                     )
-                    if conflict and result.parsed is not None:
-                        result.parsed["speech"] = CONFLICT_LINE
-                        result.parsed["action"] = CONFLICT_LINE
-                    speak = speak_this_turn(
+                    LIVE_LAST[live_key] = {
+                        "direction": str(result.parsed.get("direction") or ""),
+                        "speech": str(result.parsed.get("speech") or result.parsed.get("action") or ""),
+                    }
+                found = (
+                    bool(result.parsed)
+                    and kind == "task"
+                    and not topic
+                    and object_found(result.parsed, revision.intent)
+                )
+                if found and result.parsed is not None:
+                    result.parsed["task_decision"] = "done"
+                if kind == "task" and (task_spoken or revision.main_task):
+                    remembered = apply_revision(previous, revision, sid)
+                    remembered.done = bool(found) if task_spoken or found else bool(previous and previous.done)
+                    memory_store.save(remembered)
+                if turn and result.parsed is not None:
+                    _remember_visual(
+                        live_key,
                         route,
                         turn,
-                        int(other.get("turn") or 0) if other else 0,
-                        conflict,
+                        str(result.parsed.get("direction") or ""),
                     )
-                    return {
-                        "status": result.status,
-                        "result": result.parsed,
-                        "raw_answer": result.raw_answer,
-                        "error": result.error,
-                        "latency_ms": result.latency_ms,
-                        "profile": result.profile,
-                        "model": result.model,
-                        "usage": result.usage,
-                        "highlights": highlights,
-                        "memory": long_term.grouped(uid) if uid else {
-                            "kept": [],
-                            "finds": [],
-                            "corrections": [],
-                        },
-                        "sensors": {
-                            "camera": (not model_stop) and kind in {"task", "watch"},
-                            "tof": (not model_stop) and kind == "task" and not found,
-                        },
-                        "speak": speak,
-                        "understanding": {
-                            "kind": kind,
-                            "agent": "model2" if route == "model2" or kind == "chat" else "vision",
-                            "label": (
-                                "看眼前"
-                                if kind == "watch"
-                                else (
-                                    "问以前"
-                                    if asking_past
-                                    else ("先停下" if model_stop else (understood.get("label") or "闲聊"))
-                                )
-                            ),
-                            "summary": understood.get("summary") or "",
-                            "source": "model" if model_intent else "rule",
-                        },
-                        "task": {
-                            "session_id": sid,
-                            "decision": "watch" if kind == "watch" else ("done" if found else revision.decision),
-                            "found": found,
-                            "reason": "没有寻找任务，继续看眼前" if kind == "watch" else revision.reason,
-                            "main_task": "" if kind == "watch" or found else revision.main_task,
-                            "intent": "general_help" if kind == "watch" else revision.intent,
-                            "question": question_used,
-                            "spoken_text": spoken,
-                            "client": str(client or "").strip()[:32],
-                        },
-                    }
+                other = _other_visual(live_key, route)
+                conflict = bool(
+                    result.parsed
+                    and other
+                    and directions_conflict(
+                        str(result.parsed.get("direction") or ""),
+                        str(other.get("direction") or ""),
+                    )
+                )
+                if conflict and result.parsed is not None:
+                    result.parsed["speech"] = CONFLICT_LINE
+                    result.parsed["action"] = CONFLICT_LINE
+                speak = speak_this_turn(
+                    route,
+                    turn,
+                    int(other.get("turn") or 0) if other else 0,
+                    conflict,
+                )
+                return {
+                    "status": result.status,
+                    "result": result.parsed,
+                    "raw_answer": result.raw_answer,
+                    "error": result.error,
+                    "latency_ms": result.latency_ms,
+                    "profile": result.profile,
+                    "model": result.model,
+                    "usage": result.usage,
+                    "highlights": highlights,
+                    "memory": long_term.grouped(uid) if uid else {
+                        "kept": [],
+                        "finds": [],
+                        "corrections": [],
+                    },
+                    "sensors": {
+                        "camera": (not model_stop) and kind in {"task", "watch"},
+                        "tof": (not model_stop) and kind == "task" and not found,
+                    },
+                    "speak": speak,
+                    "understanding": {
+                        "kind": kind,
+                        "agent": "model2" if route == "model2" or kind == "chat" else "vision",
+                        "label": (
+                            "看眼前"
+                            if kind == "watch"
+                            else (
+                                "问以前"
+                                if asking_past
+                                else ("先停下" if model_stop else (understood.get("label") or "闲聊"))
+                            )
+                        ),
+                        "summary": understood.get("summary") or "",
+                        "source": "model" if model_intent else "rule",
+                    },
+                    "task": {
+                        "session_id": sid,
+                        "decision": "watch" if kind == "watch" else ("done" if found else revision.decision),
+                        "found": found,
+                        "reason": "没有寻找任务，继续看眼前" if kind == "watch" else revision.reason,
+                        "main_task": "" if kind == "watch" or found else revision.main_task,
+                        "intent": "general_help" if kind == "watch" else revision.intent,
+                        "question": question_used,
+                        "spoken_text": spoken,
+                        "client": str(client or "").strip()[:32],
+                    },
+                }
             finally:
                 if tmp_path and os.path.exists(tmp_path):
                     os.unlink(tmp_path)
