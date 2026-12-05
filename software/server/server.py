@@ -665,6 +665,10 @@ def create_app(
 
     if os.path.isdir(GLASSES_DIR):
 
+        @app.get("/", include_in_schema=False)
+        def root_entry():
+            return RedirectResponse(url="/glasses/", status_code=307)
+
         @app.get("/glasses", include_in_schema=False)
         def glasses_entry():
             return RedirectResponse(url="/glasses/", status_code=307)
