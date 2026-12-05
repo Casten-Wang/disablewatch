@@ -87,6 +87,20 @@ class SpeechLoopTests(unittest.TestCase):
         self.assertIn("从你左手边数第2个", later)
         self.assertNotIn("旁边", later)
 
+    def test_a_heard_sentence_is_not_placed_on_a_shelf(self):
+        speech = compose_find_speech(
+            "没有问他",
+            direction="正前方",
+            anchor="货架",
+            level="手高这一层",
+            slot="中间",
+            seen=True,
+        )
+        self.assertNotIn("货架", speech)
+        self.assertNotIn("手高", speech)
+        self.assertNotIn("没有问他在你", speech)
+        self.assertIn("不是在找东西", speech)
+
     def test_detail_always_leaves_a_next_step(self):
         self.assertEqual(detail_topic("保质期到哪天"), "保质期")
         missing = detail_speech("保质期", {"direction": "未确定", "text_reading": ""})

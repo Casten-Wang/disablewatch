@@ -187,7 +187,9 @@ def _product_target(text: str) -> str:
 def speech_goal(target: str = "", main_task: str = "", intent: str = "") -> str:
     raw = str(target or "").strip()
     if raw and "未确定" not in raw:
-        return raw[:12]
+        if intent in {"guide_way", "find_entrance", "find_cashier", "avoid_obstacle"} or is_thing_name(raw):
+            return raw[:12]
+        raw = ""
     if intent == "find_entrance":
         return "入口"
     if intent == "find_cashier":
@@ -196,7 +198,26 @@ def speech_goal(target: str = "", main_task: str = "", intent: str = "") -> str:
         return "往哪边走"
     cleaned = GOAL_STRIP_RE.sub("", str(main_task or ""))
     cleaned = re.sub(r"[：:，,。；;]+", "", cleaned).strip()
-    return cleaned[:12]
+    if intent in {"guide_way", "find_entrance", "find_cashier", "avoid_obstacle"}:
+        return cleaned[:12]
+    if is_thing_name(cleaned):
+        return cleaned[:12]
+    return ""
+
+
+NOT_A_THING_RE = re.compile(
+    r"没有|问他|问她|为什么|什么意思|怎么回事|是什么|怎么办|吗$|呢$|不是|不要|别找|谁|在你"
+)
+
+
+def is_thing_name(text: str) -> bool:
+    """只有短的东西名字能说进位置句。一句问话或否定不能当成要找的东西。"""
+    name = re.sub(r"[。！？!?，,、\s]", "", str(text or "").strip())
+    if not name or len(name) > 12:
+        return False
+    if NOT_A_THING_RE.search(name):
+        return False
+    return True
 
 
 def looks_like_product_request(text: str) -> bool:
@@ -206,6 +227,8 @@ def looks_like_product_request(text: str) -> bool:
     if detect_intent(value):
         return False
     if re.search(r"安全|障碍|方向|怎么走|能不能走|重新|停止", value):
+        return False
+    if not is_thing_name(_product_target(value) or value):
         return False
     return True
 

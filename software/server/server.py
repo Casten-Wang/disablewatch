@@ -412,7 +412,12 @@ def create_app(
                                     [],
                                     rejected_target=rejected,
                                 )
-                    highlight_spoken = "不要了" if model_stop and not task_spoken else task_spoken
+                    if is_negation(spoken):
+                        highlight_spoken = spoken
+                    elif model_stop and not task_spoken:
+                        highlight_spoken = "不要了"
+                    else:
+                        highlight_spoken = task_spoken
                     highlights = build_highlights(
                         highlight_spoken,
                         revision.decision,

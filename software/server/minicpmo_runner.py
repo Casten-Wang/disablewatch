@@ -19,9 +19,10 @@ from prompts import (
 from services.detail import detail_speech
 from services.fusion import direction_from_text, is_uncertain_speech
 from services.reference import ROW_LEVELS, choose_reference, clean_anchor, limit_form, place_clause
-from services.task_memory import detect_intent, speech_goal, _product_target
+from services.task_memory import detect_intent, is_thing_name, speech_goal, _product_target
 from services.utterance import live_query, needs_live_info
 from services.web_search import search_snippets
+
 
 def prior_user_lines(history) -> bool:
     for item in history or []:
@@ -543,7 +544,10 @@ def compose_find_speech(
             "reference_form": reference_form,
         }
     )
-    name = goal or "它"
+    name = str(goal or "").strip()
+    if name and not is_thing_name(name):
+        return f"{prefix}这句不是在找东西。"
+    name = name or "它"
     if not seen:
         if fresh:
             return f"{prefix}帮你找{name}。"

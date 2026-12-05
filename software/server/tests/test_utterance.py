@@ -40,6 +40,11 @@ class UtteranceUnderstandingTests(unittest.TestCase):
         self.assertEqual(heard["kind"], "task")
         self.assertEqual(heard["target"], "甜的饮料")
 
+    def test_a_sentence_is_not_a_thing_to_find(self):
+        heard = understand_speech("没有问他")
+        self.assertEqual(heard["kind"], "chat")
+        self.assertNotEqual(heard["intent"], "find_product")
+
     def test_small_talk_is_not_a_search(self):
         heard = understand_speech("今天天气怎么样")
         self.assertEqual(heard["kind"], "chat")
