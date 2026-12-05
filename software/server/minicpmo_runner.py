@@ -719,8 +719,9 @@ def humanize_search_speech(
         visible = result.get("target_visible", None)
         if visible is False:
             seen = False
-            direction = "未确定"
-            result["direction"] = "未确定"
+            if result.get("target_match") != "candidate" or not result.get("candidate_description"):
+                direction = "未确定"
+                result["direction"] = "未确定"
         elif visible is True:
             seen = direction in {"左侧", "左前方", "正前方", "右前方", "右侧"}
         else:

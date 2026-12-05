@@ -452,3 +452,29 @@ test('located retains goal until user confirms and retry clears completion', () 
   assert.equal(h.state.mainTask, '找我的咖啡');
   assert.equal(h.state.finishedLabel, '');
 });
+
+test('candidate and pending confirmation render consistently through missing frames and cancel', () => {
+  const h=harness();
+  h.handlePayload({status:'ok',speak:false,result:{speech:'看到冰饮'},
+    task:{stage:'candidate',main_task:'找咖啡'}},'precise');
+  assert.match(h.node('memory-now').textContent,/待你确认/);
+  h.handlePayload({status:'ok',speak:false,result:{speech:'还没看到'},
+    task:{stage:'searching',awaiting_confirmation:true,main_task:'找咖啡'}},'precise');
+  assert.match(h.node('memory-now').textContent,/待你确认/);
+  h.handlePayload({status:'ok',speak:false,result:{speech:'不找了'},task:{decision:'cancel'}},'precise');
+  assert.equal(h.state.searchPending,false);
+  assert.equal(h.state.mainTask,'');
+});
+
+test('completed search displays its real goal and retry removes completion label', () => {
+  const h=harness();
+  h.handlePayload({status:'ok',speak:false,result:{speech:'找到了'},
+    task:{stage:'completed',completed:true,decision:'done',target:'咖啡'}},'precise');
+  assert.match(h.node('memory-now').textContent,/已经找到：咖啡/);
+  assert.doesNotMatch(h.node('memory-now').textContent,/正在找：已经找到/);
+  h.handlePayload({status:'ok',speak:false,result:{speech:'继续找'},
+    task:{stage:'searching',decision:'refine',main_task:'找咖啡'}},'precise');
+  assert.equal(h.state.finishedLabel,'');
+  assert.equal(h.state.searchPending,false);
+  assert.match(h.node('memory-now').textContent,/正在找/);
+});

@@ -17,6 +17,7 @@ from fastapi.staticfiles import StaticFiles
 from minicpmo_runner import (
     InferenceResult,
     MiniCPMOAccessibilityRunner,
+    apply_distance_band,
     humanize_search_speech,
     sanitize_chat,
     sanitize_guidance,
@@ -40,7 +41,7 @@ from services.long_memory import (
     scrub_speech,
 )
 from services.monitor import MonitorStore, inspect_image_meta
-from services.search_dialogue import search_control, search_stage, stage_speech, spoken_goal, REPLIES
+from services.search_dialogue import search_control, search_stage, stage_speech, spoken_goal, rejects_candidate, REPLIES
 from services.sensing import band_from_tof_mm, object_found
 from services.task_memory import (
     TaskMemory,
@@ -335,6 +336,8 @@ def create_app(
             )
             classify_ms = int((time.perf_counter() - cls_started) * 1000) if spoken and not control and not is_recall(spoken) else 0
             previous = memory_store.get(sid)
+            control = search_control(spoken, previous)
+            topic = "" if control else detail_topic(spoken)
             understood = understand_speech(spoken, model_text)
             if control:
                 understood = {"kind": "chat" if control == "complete" else "task",
@@ -427,7 +430,7 @@ def create_app(
                 frame_id = ""
                 if kind == "chat":
                     if control == "complete":
-                        chat_speech = REPLIES["complete"].format(goal=spoken_goal(previous.target))
+                        chat_speech = sanitize_guidance(REPLIES["complete"].format(goal=spoken_goal(previous.target)))
                     elif cancelled:
                         chat_speech = "好，这个不找了。"
                     elif is_negation(spoken):
@@ -496,9 +499,9 @@ def create_app(
                 if kind == "watch" and result.parsed:
                     result.parsed["main_task"] = ""
                     result.parsed["intent"] = result.parsed.get("intent") or "general_help"
-                rejected_candidate = control == "retry" and spoken in {"不是这个", "不是这杯", "找错了"}
+                rejected_candidate = control == "retry" and rejects_candidate(spoken, previous)
                 if rejected_candidate and result.parsed:
-                    result.parsed.update(target_visible=False, target_match="absent", direction="未确定")
+                    result.parsed.update(target_visible=False, target_match="absent", candidate_description="", direction="未确定")
                 if result.parsed and kind in {"task", "watch"}:
                     result.parsed = humanize_search_speech(
                         result.parsed,
@@ -508,6 +511,15 @@ def create_app(
                         detail=topic if kind == "task" else "",
                         fresh=kind == "task" and revision.decision == "new",
                     )
+                # 最终语料必须先清洗、再复核；不能在复核后另拼一段未经审核的话。
+                if kind == "task" and revision.intent in {"find_product", "find_entrance", "find_cashier"} and not topic and result.parsed:
+                    line = stage_speech(result.parsed, revision.target, search_stage(result.parsed, revision.intent))
+                    if rejected_candidate:
+                        line = ("注意，请先停下。" if result.parsed.get("risk_level") == "high" else "") + "好，这个先排除，我继续帮你找。"
+                    result.parsed["speech"] = sanitize_guidance(line)
+                    result.parsed["action"] = result.parsed["speech"]
+                    if result.parsed.get("distance_band"):
+                        result.parsed = apply_distance_band(result.parsed, result.parsed["distance_band"])
                 safety = {"status": "not_required", "approved": None}
                 if reviewer is not None and result.status == "ok" and result.parsed and needs_review(result.parsed, spoken, model_text):
                     # Release the generating lane before waiting on the opposite
@@ -532,7 +544,7 @@ def create_app(
                     if safety.get("approved") is not True:
                         result.parsed.update(speech=UNCONFIRMED, action=UNCONFIRMED,
                                              direction="未确定", confidence="low", target_visible=False,
-                                             risk_level="high")
+                                             risk_level="high", target_match="absent", candidate_description="")
                     current = turn == TURN_CLOCK.get(live_key)
                     in_current_generation = turn >= cancelled_turns.get(live_key, 0)
                 highlights = []
@@ -615,7 +627,8 @@ def create_app(
                 if safety.get("approved") is False and result.parsed is not None:
                     fallback = CONFLICT_LINE if conflict else UNCONFIRMED
                     result.parsed.update(speech=fallback, action=fallback, direction="未确定",
-                                         confidence="low", risk_level="high", target_visible=False)
+                                         confidence="low", risk_level="high", target_visible=False,
+                                         target_match="absent", candidate_description="")
                     result.raw_answer = ""
                 # Commit completion and stabilization only after every safety gate.
                 found = bool(result.parsed) and kind == "task" and not topic and object_found(result.parsed, revision.intent)
@@ -625,17 +638,18 @@ def create_app(
                     previous.done = True
                     previous.search_status = "completed"
                     memory_store.save(previous)
-                if kind == "task" and revision.intent in {"find_product", "find_entrance", "find_cashier"} and not topic and result.parsed and safety.get("approved") is not False:
-                    result.parsed["speech"] = stage_speech(result.parsed, revision.target, stage)
-                    if rejected_candidate:
-                        result.parsed["speech"] = "好，这个先排除，我继续帮你找。"
-                    result.parsed["action"] = result.parsed["speech"]
-                if found:
+                if completed:
+                    result.parsed["task_decision"] = "done"
+                elif found:
                     result.parsed["task_decision"] = "located"
+                pending = stage in {"candidate", "located"} or bool(previous and not previous.done
+                    and previous.search_status in {"candidate", "located"} and revision.decision == "keep" and not control)
+                if safety.get("approved") is False:
+                    pending = False
                 if current and kind == "task" and (task_spoken or revision.main_task):
                     remembered = apply_revision(previous, revision, sid)
                     remembered.done = False
-                    remembered.search_status = stage or "searching"
+                    remembered.search_status = previous.search_status if pending and stage not in {"candidate", "located", "completed"} else (stage or "searching")
                     memory_store.save(remembered)
                 if current and infer_mode == "live" and kind in {"task", "watch"} and result.parsed:
                     LIVE_LAST[live_key] = {
@@ -711,6 +725,8 @@ def create_app(
                         "located": found,
                         "stage": stage,
                         "completed": completed,
+                        "awaiting_confirmation": pending and not completed,
+                        "target": revision.target,
                         "reason": "没有寻找任务，继续看眼前" if kind == "watch" else revision.reason,
                         "main_task": "" if kind == "watch" or completed else revision.main_task,
                         "intent": "general_help" if kind == "watch" else revision.intent,
