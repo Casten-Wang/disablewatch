@@ -201,8 +201,10 @@ VisionKit 深度和部分相机帧能力在开发者工具里可能不可用，*
 打开：
 
 ```text
-https://watchapi.divesee.com/glasses/?token=你的APP_TOKEN
+https://watchapi.divesee.com/glasses/
 ```
+
+长按顶部标题，在设置里填写和服务器 `APP_TOKEN` 相同的口令。不要把口令放在网址里。
 
 本机 Mock：
 
