@@ -180,6 +180,13 @@ def create_app(
     memory_store = task_store or _build_task_store()
     long_term = long_memory if long_memory is not None else build_long_memory()
     chat_turns = ChatTurnStore()
+    cancelled_turns: Dict[str, int] = {}
+
+    def clear_task(sid: str, key: str, turn: int) -> None:
+        cancelled_turns[key] = turn
+        VISUAL_TURNS.pop(key, None)
+        LIVE_LAST.pop(key, None)
+        memory_store.save(TaskMemory(session_id=sid, done=True))
 
     def verify_token(x_app_token: str = "", authorization: str = "") -> str:
         incoming = _header_token(x_app_token, authorization)
@@ -215,16 +222,8 @@ def create_app(
     ):
         token_id = verify_token(x_app_token, authorization)
         sid = (session_id or "").strip()[:128] or token_id
-        memory_store.save(
-            TaskMemory(
-                session_id=sid,
-                intent="",
-                target="",
-                main_task="",
-                question="",
-                done=True,
-            )
-        )
+        key = _device_key(token_id, sid)
+        clear_task(sid, key, _next_turn(key))
         return {"ok": True, "speech": "好，这个不找了。", "main_task": ""}
 
     @app.post("/infer")
@@ -331,16 +330,8 @@ def create_app(
             if previous and previous.done and not task_spoken and not cancelled:
                 revision.main_task = ""
             if cancelled:
-                memory_store.save(
-                    TaskMemory(
-                        session_id=sid,
-                        intent="",
-                        target="",
-                        main_task="",
-                        question="",
-                        done=True,
-                    )
-                )
+                if turn == TURN_CLOCK.get(live_key):
+                    clear_task(sid, live_key, turn)
                 revision = TaskRevision(
                     decision="cancel",
                     intent="",
@@ -434,6 +425,7 @@ def create_app(
                         extra_prompt,
                     )
                 current = turn == TURN_CLOCK.get(live_key)
+                in_current_generation = turn >= cancelled_turns.get(live_key, 0)
                 if result.parsed:
                     result.parsed["task_decision"] = revision.decision
                     if revision.target:
@@ -518,7 +510,7 @@ def create_app(
                     remembered = apply_revision(previous, revision, sid)
                     remembered.done = bool(found) if task_spoken or found else bool(previous and previous.done)
                     memory_store.save(remembered)
-                if turn and result.parsed is not None:
+                if in_current_generation and turn and result.parsed is not None:
                     _remember_visual(
                         live_key,
                         route,
@@ -527,7 +519,8 @@ def create_app(
                     )
                 other = _other_visual(live_key, route)
                 conflict = bool(
-                    result.parsed
+                    in_current_generation
+                    and result.parsed
                     and other
                     and directions_conflict(
                         str(result.parsed.get("direction") or ""),
@@ -562,7 +555,7 @@ def create_app(
                         "camera": (not model_stop) and kind in {"task", "watch"},
                         "tof": (not model_stop) and kind == "task" and not found,
                     },
-                    "speak": speak and (current or conflict),
+                    "speak": in_current_generation and speak and (current or conflict),
                     "state_current": current,
                     "understanding": {
                         "kind": kind,
@@ -743,6 +736,8 @@ def create_app(
 
         app.mount("/phone", StaticFiles(directory=PHONE_DIR, html=True), name="phone")
 
+    from services.mcp_api import install_mcp
+    install_mcp(app, runner, required_token, upload_limit)
     return app
 
 

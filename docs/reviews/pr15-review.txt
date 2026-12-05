@@ -51,3 +51,16 @@ PR：https://github.com/visionary078/disablewatch/pull/15
 未调用真实付费模型，未验证真实摄像头、麦克风及硬件的端到端流程；不能将 Mock 通过视为真实识别效果。
 真实口令曾可由旧启动脚本读取；若该版本已对外部署，应轮换服务器 APP_TOKEN。
 自动合并仍须遵守主线人工批准要求；不绕过代码所有者审批，不降低分支保护。
+
+
+2026-12-05 追加审查：2421eec19e00ded7052b3ddeeb47ee7153267628
+新增天气及取消功能后，复现了取消竞态：/task/cancel 返回成功，旧 /infer 仍返回 state_current=true、speak=true，并重新写回原寻找任务。
+修复：按钮取消推进会话序号；按钮与语音取消均记录取消边界，清除方向和实时缓存；取消之前的结果不回写、不参与方向冲突、不播报。
+网页同时使用取消代次屏蔽已经完成但延迟到达的旧响应及错误；遵守服务器 state_current 和 speak 字段。
+新增回归覆盖按钮取消、语音取消、取消后重新寻找，以及浏览器旧响应晚到。
+最终验证：115 项 Python 单元测试、5 项 Node 测试通过；原复现脚本确认取消后 state_current=false、speak=false，任务保持清空。
+本次仍未做真实模型、摄像头麦克风及硬件端到端联调。
+
+追加需求：新增 /mcp Streamable HTTP 接口，提供 analyze_image、ask_question、cancel_task。通过独立的按调用者分发的 Bearer 令牌鉴权，模型 Key 与网站口令留在服务器；会话按调用者隔离，默认未配置时关闭。覆盖协议初始化、列工具、工具调用、鉴权、隔离、取消、上传限制和 Host/Origin 的测试，接入说明见 software/server/MCP.md。
+
+包含 MCP 需求后的最终验证：125 项 Python 测试、5 项 Node 测试通过；没有部署或调用真实付费模型。

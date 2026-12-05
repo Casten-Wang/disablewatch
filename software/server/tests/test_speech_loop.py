@@ -288,3 +288,58 @@ class SpeechOrderingTests(unittest.IsolatedAsyncioTestCase):
             if second:
                 await second
         self.assertEqual(count, 2)
+
+
+    async def _cancel_while_vision_runs(self, *, voice=False, new_goal=False):
+        started = threading.Event()
+        release = threading.Event()
+        original = self.runner.infer_image
+        count = 0
+        def vision(*args, **kwargs):
+            nonlocal count
+            count += 1
+            which = count
+            if which == 1:
+                started.set()
+                if not release.wait(5):
+                    raise RuntimeError("test release timeout")
+            result = original(*args, **kwargs)
+            result.parsed["direction"] = "左侧" if which == 1 else "右侧"
+            result.parsed["target_visible"] = True
+            return result
+        self.runner.infer_image = vision
+        pending = asyncio.create_task(self.post("帮我找可乐"))
+        try:
+            self.assertTrue(await asyncio.to_thread(started.wait, 3))
+            if voice:
+                cancel = await self.post("不找了")
+                self.assertEqual(cancel.json()["task"]["decision"], "cancel")
+                self.assertTrue(cancel.json()["speak"])
+            else:
+                cancel = await self.client.post("/task/cancel", data={"session_id": self.id()})
+            self.assertEqual(cancel.status_code, 200)
+            self.assertEqual(self.store.get(self.id()).main_task, "")
+            if new_goal:
+                latest = await self.post("帮我找入口")
+                self.assertEqual(latest.status_code, 200)
+                self.assertTrue(latest.json()["speak"])
+                self.assertNotIn("左右对不上", latest.json()["result"]["speech"])
+        finally:
+            release.set()
+        old = (await pending).json()
+        self.assertFalse(old["state_current"])
+        self.assertFalse(old["speak"])
+        if new_goal:
+            self.assertEqual(self.store.get(self.id()).intent, "find_entrance")
+        else:
+            self.assertEqual(self.store.get(self.id()).main_task, "")
+            self.assertTrue(self.store.get(self.id()).done)
+
+    async def test_button_cancel_invalidates_inflight_vision(self):
+        await self._cancel_while_vision_runs()
+
+    async def test_voice_cancel_suppresses_the_older_vision(self):
+        await self._cancel_while_vision_runs(voice=True)
+
+    async def test_new_goal_after_cancel_ignores_old_direction_conflicts(self):
+        await self._cancel_while_vision_runs(new_goal=True)

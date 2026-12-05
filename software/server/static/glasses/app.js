@@ -27,6 +27,8 @@
   const state = {
     running: false,
     inferring: false,
+    taskEpoch: 0,
+    cancelling: false,
     recording: false,
     holding: false,
     holdToken: null,
@@ -299,6 +301,8 @@
   }
 
   async function cancelTask() {
+    state.taskEpoch += 1;
+    state.cancelling = true;
     const body = new FormData();
     body.append("session_id", state.sessionId || "");
     try {
@@ -319,6 +323,8 @@
       await speak(speech);
     } catch (error) {
       setStatus("取消失败", error.message || "取消失败");
+    } finally {
+      state.cancelling = false;
     }
   }
 
@@ -513,10 +519,11 @@
 
   async function captureAndInfer(mode, spokenText) {
     const spoken = spokenText || "";
-    if (!state.running || state.recording) return;
+    if (!state.running || state.recording || state.cancelling) return;
     if (state.inferring && !(mode === "precise" && spoken)) return;
     if (!els.preview.videoWidth) return;
     state.inferring = true;
+    const epoch = state.taskEpoch;
     const hunting = shortGoal(state.mainTask);
     if (mode === "precise") {
       setStatus(hunting ? `正在帮你找${hunting}` : "再看一眼");
@@ -536,6 +543,7 @@
       if (state.sensors.tof && state.tofMm) {
         body.append("tof_mm", state.tofMm);
       }
+      if (epoch !== state.taskEpoch) return;
       const res = await fetch(apiUrl("/infer"), {
         method: "POST",
         headers: headers(),
@@ -544,9 +552,9 @@
       if (res.status === 429) return;
       const payload = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(payload.detail || `识别失败 ${res.status}`);
-      handlePayload(payload, mode);
+      if (epoch === state.taskEpoch) handlePayload(payload, mode);
     } catch (error) {
-      if (mode === "precise") {
+      if (epoch === state.taskEpoch && mode === "precise") {
         const message = error.message || "识别失败";
         setStatus("识别失败", message);
         await speak(message);
@@ -557,6 +565,11 @@
   }
 
   function handlePayload(payload, mode) {
+    if (payload && payload.state_current === false) {
+      const staleResult = payload.result || {};
+      if (payload.speak === true) speak(staleResult.speech || staleResult.action || "");
+      return;
+    }
     if (!payload || payload.status === "error") {
       throw new Error((payload && payload.error) || "远程模型调用失败");
     }
@@ -590,7 +603,8 @@
       mainTask,
       (result && (result.speech || result.action)) || "请再试一次。"
     );
-    const speakNow = mode === "precise" || found || shouldSpeak(state.lastResult, result);
+    const speakNow = payload.speak !== false &&
+      (mode === "precise" || found || shouldSpeak(state.lastResult, result));
     if (mode === "live" && now < state.holdLiveSpeech && !found) {
       state.lastResult = result;
       return;
