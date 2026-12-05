@@ -21,10 +21,10 @@ class MobileLatencyTests(unittest.TestCase):
             received.append(selected)
             return RemoteModelResponse('{}','primary','vision')
         gateway.client = SimpleNamespace(complete=complete)
-        gateway.complete('image.jpg','watch',max_tokens=320)
+        gateway.complete('image.jpg','watch',max_tokens=192)
         gateway.complete('image.jpg','precise')
-        self.assertEqual(received[0].extra_body['max_tokens'],320)
-        self.assertEqual(received[0].timeout,12)
+        self.assertEqual(received[0].extra_body['max_tokens'],192)
+        self.assertEqual(received[0].timeout,4)
         self.assertEqual(received[1].extra_body['max_tokens'],700)
         self.assertEqual(profile.max_tokens,700)
 

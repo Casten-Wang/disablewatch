@@ -1,5 +1,5 @@
 (function () {
-  const LIVE_MS = 350;
+  const LIVE_MS = 100;
   const SPEAK_GAP_MS = 4000;
   const SWIPE_THRESHOLD = 24;
   const UP_COOLDOWN_MS = 300;
@@ -73,12 +73,18 @@
     voiceTurn: 0,
     lastSpeechFailure: "",
     pendingSpeech: [],
+    helpOpen: false,
+    helpPaused: false,
+    lastHelpOfferAt: 0,
+    metrics: {},
     liveEpoch: 0,
   };
 
   dropUnchosenRemoteApi();
 
   if (els.startBtn) els.startBtn.addEventListener("click", enterVisionMode);
+  const help = Assist.controller(localStorage);
+  let helpTimer = null;
   const openSettingsBtn = document.getElementById("open-settings");
   if (openSettingsBtn) openSettingsBtn.addEventListener("click", () => openSettings(false));
   if (els.gateSettings) els.gateSettings.addEventListener("click", () => openSettings(true));
@@ -399,7 +405,7 @@
   function wrapTaskSpeech(decision, mainTask, speech) {
     const spoken = String(speech || "").trim();
     const goal = shortGoal(mainTask);
-    if (!goal || /正在帮你找|帮你找/.test(spoken)) return spoken;
+    if (!goal || /^注意|先停下|还没看清/.test(spoken) || /正在帮你找|帮你找/.test(spoken)) return spoken;
     if (decision === "switch") return `好，改成找${goal}。${spoken}`;
     if (decision === "refine") return `继续帮你找${goal}。${spoken}`;
     return spoken;
@@ -426,6 +432,7 @@
 
   async function playSpeech(url) {
     state.audio = new Audio(url);
+    state.audio.onplaying = () => { state.metrics.response_to_audio_ms = Date.now() - (state.metrics.response_received_at || Date.now()); };
     await state.audio.play();
   }
 
@@ -440,6 +447,7 @@
       if (voice && typeof SpeechSynthesisUtterance !== "undefined") {
         try {
           const utterance = new SpeechSynthesisUtterance(spoken);
+          utterance.onstart = () => { state.metrics.response_to_audio_ms = Date.now() - (state.metrics.response_received_at || Date.now()); };
           utterance.voice = voice;
           utterance.lang = voice.lang;
           utterance.onerror = () => { if (token === state.speakToken && !state.recording) speak(spoken, true); };
@@ -577,7 +585,7 @@
       return x > y ? (dx < 0 ? "left" : "right") : (dy < 0 ? "up" : "down");
     };
     const isBlockedControl = (target) => Boolean(target && target.closest &&
-      target.closest("#cancel-task, #reconnect-mic, #open-settings, input, textarea, [role='dialog']"));
+      target.closest("#cancel-task, #reconnect-mic, #open-settings, #contact-help, #open-contact-settings, #resume-help, input, textarea, [role='dialog']"));
     const suppressClick = (gesture) => {
       suppressClickUntil = Date.now() + 400;
       suppressClickTarget = gesture.target;
@@ -728,7 +736,7 @@
 
   function startLiveTimer(skipImmediate) {
     stopLiveTimer();
-    if (!state.running || state.mode !== "vision") return;
+    if (!state.running || state.mode !== "vision" || state.helpOpen || state.helpPaused) return;
     const epoch = state.liveEpoch;
     const tick = async () => {
       if (epoch !== state.liveEpoch || !state.running || state.mode !== "vision" || state.recording) return;
@@ -768,6 +776,8 @@
 
   async function captureAndInfer(mode, spokenText, queuedTurn) {
     const spoken = spokenText || "";
+    if (handleHelpCommand(spoken)) return;
+    if (state.helpOpen || state.helpPaused) return;
     if (!state.running || state.recording || state.cancelling) return;
     if (spoken && queuedTurn === undefined && (state.inflightCount >= 2 || state.pendingSpeech.length)) {
       if (state.pendingSpeech.length >= 3) {
@@ -788,6 +798,10 @@
     if (mode === "precise") {
       setStatus(hunting ? `正在帮你找${hunting}` : "再看一眼");
     }
+    const captureAt = Date.now();
+    const deadline = mode === "live" ? 4000 : 8000;
+    const controller = new AbortController();
+    const requestTimer = setTimeout(() => controller.abort(), deadline);
     try {
       const blob = await grabFrame(mode === "precise" ? 0.86 : 0.6, mode);
       const body = new FormData();
@@ -798,6 +812,7 @@
       body.append("user_id", userId());
       body.append("spoken_text", spoken);
       body.append("client", "glasses");
+      body.append("frame_age_ms", String(Date.now() - captureAt));
       const notes = await weatherNote(spoken);
       if (notes) body.append("web_notes", notes);
       if (state.sensors.tof && state.tofMm) {
@@ -808,18 +823,22 @@
         method: "POST",
         headers: headers(),
         body,
+        signal: controller.signal,
       });
       if (res.status === 429) return;
       const payload = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(payload.detail || `识别失败 ${res.status}`);
-      if (epoch === state.taskEpoch && voiceTurn === state.voiceTurn && !state.recording) handlePayload(payload, mode);
+      state.metrics = {capture_upload_reply_ms: Date.now() - captureAt, server: payload.timings || {}};
+      if (Date.now() - captureAt > deadline || payload.expired) return;
+      if (epoch === state.taskEpoch && voiceTurn === state.voiceTurn && !state.recording && !state.helpOpen && !state.helpPaused) handlePayload(payload, mode);
     } catch (error) {
       if (epoch === state.taskEpoch && voiceTurn === state.voiceTurn && !state.recording && mode === "precise") {
-        const message = error.message || "识别失败";
+        const message = error.name === "AbortError" ? "这次看图超时，继续看新的画面。" : (error.message || "识别失败");
         setStatus("识别失败", message);
         await speak(message);
       }
     } finally {
+      clearTimeout(requestTimer);
       state.inflightCount = Math.max(0, state.inflightCount - 1);
       state.inferring = state.inflightCount > 0;
       drainSpeechQueue();
@@ -835,6 +854,8 @@
   }
 
   function handlePayload(payload, mode) {
+    if (state.helpOpen || state.helpPaused || (payload && payload.expired)) return;
+    state.metrics.response_received_at = Date.now();
     if (payload && payload.state_current === false) {
       const staleResult = payload.result || {};
       if (payload.speak === true) speak(staleResult.speech || staleResult.action || "");
@@ -874,14 +895,20 @@
     }
     const said = String(task.spoken_text || "").trim();
     if (said) showHeard(said);
-    const speech = wrapTaskSpeech(
+    let speech = wrapTaskSpeech(
       task.decision,
       mainTask,
       (result && (result.speech || result.action)) || "请再试一次。"
     );
-    const speakNow = payload.speak !== false &&
-      (mode === "precise" || found || (pending && !wasPending) || shouldSpeak(state.lastResult, result));
-    if (mode === "live" && now < state.holdLiveSpeech && !found) {
+    const urgent = result && result.risk_level === "high";
+    const newWarning = urgent && help.warning(result);
+    if (newWarning && now - state.lastHelpOfferAt > 30000) {
+      speech += "需要帮忙时，可以点联系亲友。";
+      state.lastHelpOfferAt = now;
+    }
+    const speakNow = payload.speak !== false && (!urgent || newWarning) &&
+      (newWarning || mode === "precise" || found || (pending && !wasPending) || shouldSpeak(state.lastResult, result));
+    if (mode === "live" && now < state.holdLiveSpeech && !found && !urgent) {
       state.lastResult = result;
       return;
     }
@@ -903,8 +930,9 @@
       .filter(Boolean)
       .join(" · ");
     vibrate(risk);
-    if (speakNow && compactSpeech(speech) !== state.lastSpoken) {
+    if (speakNow && (newWarning || compactSpeech(speech) !== state.lastSpoken)) {
       state.lastSpeakAt = now;
+      state.metrics.reply_to_speech_request_ms = Date.now() - now;
       state.lastSpoken = compactSpeech(speech);
       speak(speech);
     }
@@ -1067,7 +1095,7 @@
     state.holding = true;
     state.holdToRelease = holdToRelease;
     state.ending = false;
-    const opened = await openCamera();
+    const opened = state.helpOpen || await openCamera();
     if (state.holdToken !== token || !state.holding) {
       if (opened && state.running && state.mode === "vision" && !state.timer) startLiveTimer(false);
       return;
@@ -1427,6 +1455,7 @@
         }
         return;
       }
+      if (handleHelpCommand(text)) return;
       showHeard(text);
       setStatus(`听到：${text}`, `听到：${text}，正在处理`);
       // Re-open input before awaiting the model: another sentence can use lane 2.
@@ -1447,6 +1476,124 @@
       if (voiceTurn === state.voiceTurn && mediaEpoch === state.mediaEpoch && state.running && !state.recording) openMic({ announce: false });
     }
   }
+
+  window.addEventListener("seenext:tof", (event) => {
+    const warning = Assist.tofAlert(event.detail);
+    if (!warning || !state.running || state.helpOpen || state.helpPaused || !help.warning(warning)) return;
+    setRiskClass("high");
+    setStatus("注意近处障碍", warning.speech);
+    vibrate("high");
+    if (!state.recording) speak(warning.speech);
+  });
+
+  function showContactSettings() {
+    closeHelp();
+    state.helpOpen = true;
+    stopLiveTimer();
+    stopSpeak();
+    const contact = help.contact();
+    document.getElementById("contact-name").value = contact ? contact.name : "";
+    document.getElementById("contact-phone").value = contact ? contact.phone : "";
+    document.getElementById("contact-settings").classList.remove("hidden");
+    document.getElementById("contact-name").focus();
+  }
+
+  function closeHelp() {
+    if (state.helpOpen && (state.recording || state.holding)) endTalk(true);
+    clearTimeout(helpTimer);
+    help.cancel();
+    state.helpOpen = false;
+    document.getElementById("help-dialog").classList.add("hidden");
+    if (state.running && !state.helpPaused) { setMode("vision"); startLiveTimer(true); }
+  }
+
+  function requestHelp() {
+    if (state.recording || state.holding) endTalk(true);
+    const contact = help.request();
+    if (!contact) {
+      showContactSettings();
+      speak("先设置一位亲友的电话。");
+      return;
+    }
+    state.helpOpen = true;
+    state.taskEpoch += 1;
+    state.pendingSpeech = [];
+    stopLiveTimer();
+    stopSpeak();
+    const message = `要联系${contact.name}吗？请确认拨打，或取消求助。`;
+    document.getElementById("help-message").textContent = message;
+    document.getElementById("help-dialog").classList.remove("hidden");
+    document.getElementById("confirm-help").focus();
+    clearTimeout(helpTimer);
+    helpTimer = setTimeout(() => {
+      closeHelp();
+      setStatus("求助确认已过期", "没有拨打电话。");
+    }, 30000);
+    speak(message);
+  }
+
+  function confirmHelp(event) {
+    const url = help.confirm();
+    if (!url) {
+      if (event) event.preventDefault();
+      closeHelp();
+      setStatus("请重新确认联系亲友", "没有拨打电话。");
+      return;
+    }
+    state.helpPaused = true;
+    closeHelp();
+    stopLiveTimer();
+    stopSpeak();
+    document.getElementById("resume-help").hidden = false;
+    setStatus("已打开拨号入口", "请在系统拨号界面确认。返回后点继续识别。");
+    if (event) event.currentTarget.href = url;
+    else window.location.href = url;
+  }
+
+  function handleHelpCommand(text) {
+    const command = help.command(text);
+    if (command === "request") requestHelp();
+    else if (command === "confirm") confirmHelp();
+    else if (command === "cancel") {
+      closeHelp();
+      speak("已取消求助，没有拨打电话。");
+    } else return false;
+    return true;
+  }
+
+  document.getElementById("contact-help").addEventListener("click", requestHelp);
+  document.getElementById("confirm-help").addEventListener("click", confirmHelp);
+  document.getElementById("cancel-help").addEventListener("click", closeHelp);
+  document.getElementById("help-voice").addEventListener("click", () => {
+    if (state.recording) endTalk(false);
+    else beginTalk();
+  });
+  document.getElementById("open-contact-settings").addEventListener("click", showContactSettings);
+  document.getElementById("close-contact").addEventListener("click", () => {
+    document.getElementById("contact-settings").classList.add("hidden");
+    closeHelp();
+  });
+  document.getElementById("save-contact").addEventListener("click", () => {
+    try {
+      help.save(document.getElementById("contact-name").value, document.getElementById("contact-phone").value);
+      document.getElementById("contact-error").textContent = "";
+      document.getElementById("contact-settings").classList.add("hidden");
+      closeHelp();
+      speak("亲友设置好了。");
+    } catch (error) { document.getElementById("contact-error").textContent = error.message; }
+  });
+  document.getElementById("clear-contact").addEventListener("click", () => {
+    help.clear();
+    document.getElementById("contact-name").value = "";
+    document.getElementById("contact-phone").value = "";
+    speak("亲友电话已删除。");
+  });
+  document.getElementById("resume-help").addEventListener("click", () => {
+    state.helpPaused = false;
+    document.getElementById("resume-help").hidden = true;
+    if (state.running) { setMode("vision"); startLiveTimer(true); }
+    else enterVisionMode({announce: false});
+  });
 
   function openSettings(fromGate) {
     if (!els.settings || !els.tokenInput) return;

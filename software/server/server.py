@@ -25,6 +25,7 @@ from minicpmo_runner import (
 from services.asr import ASRHandler, ASRServiceError
 from services.chat_turns import ChatTurnStore
 from services.collab import CONFLICT_LINE, select_route, speak_this_turn
+from services.risk_alert import apply_risk_alert
 from services.safety_review import SafetyReviewer, UNCONFIRMED, needs_review
 from services.detail import detail_topic
 from services.tts import SpeechFailed, SpeechUnavailable, synthesize_speech
@@ -217,7 +218,7 @@ def create_app(
         monitor.close()
 
     chat_turns = ChatTurnStore()
-    reviewer = safety_reviewer or (None if getattr(runner, "mock", False) else SafetyReviewer(runner))
+    reviewer = safety_reviewer or (SafetyReviewer(runner) if os.getenv("RISK_SECOND_REVIEW", "0") == "1" and not getattr(runner, "mock", False) else None)
     cancelled_turns: Dict[str, int] = {}
 
     def clear_task(sid: str, key: str, turn: int) -> None:
@@ -240,6 +241,7 @@ def create_app(
             "status": "ok",
             "model_gateway": runner.status(),
             "asr_enabled": asr_service.enabled,
+            "risk_second_review_enabled": reviewer is not None,
             "glasses_ui": os.path.isfile(os.path.join(GLASSES_DIR, "index.html")),
         }
 
@@ -281,6 +283,7 @@ def create_app(
         spoken_text: str = Form(""),
         web_notes: str = Form(""),
         # client=phone：图来自眼镜，这句话来自手机网页。字段和其它端一样。
+        frame_age_ms: float = Form(0, ge=0, le=60000),
         client: str = Form(""),
         x_app_token: str = Header(default="", alias="X-App-Token"),
         authorization: str = Header(default=""),
@@ -520,7 +523,9 @@ def create_app(
                     result.parsed["action"] = result.parsed["speech"]
                     if result.parsed.get("distance_band"):
                         result.parsed = apply_distance_band(result.parsed, result.parsed["distance_band"])
-                safety = {"status": "not_required", "approved": None}
+                if reviewer is None and kind in {"task", "watch"} and result.parsed:
+                    result.parsed = apply_risk_alert(result.parsed)
+                safety = {"status": "disabled" if reviewer is None else "not_required", "approved": None}
                 if reviewer is not None and result.status == "ok" and result.parsed and needs_review(result.parsed, spoken, model_text):
                     # Release the generating lane before waiting on the opposite
                     # lane: two simultaneous safety replies cannot deadlock.
@@ -594,6 +599,13 @@ def create_app(
                         prev.get("direction", ""),
                         prev.get("speech", ""),
                     )
+                total_ms = int((time.perf_counter() - req_started) * 1000)
+                expired = kind in {"task", "watch"} and frame_age_ms + total_ms > (4000 if infer_mode == "live" else 8000)
+                if expired:
+                    current = False
+                    in_current_generation = False
+                    result.parsed = None
+                    result.raw_answer = ""
                 task_sig = "watch" if kind == "watch" else f"{kind}:{revision.intent}:{revision.target or revision.main_task}"
                 if in_current_generation and turn and result.parsed is not None:
                     _remember_visual(
@@ -644,7 +656,7 @@ def create_app(
                     result.parsed["task_decision"] = "located"
                 pending = stage in {"candidate", "located"} or bool(previous and not previous.done
                     and previous.search_status in {"candidate", "located"} and revision.decision == "keep" and not control)
-                if safety.get("approved") is False:
+                if safety.get("approved") is False or (result.parsed and result.parsed.get("risk_level") == "high"):
                     pending = False
                 if current and kind == "task" and (task_spoken or revision.main_task):
                     remembered = apply_revision(previous, revision, sid)
@@ -684,6 +696,8 @@ def create_app(
                 return {
                     "status": result.status,
                     "safety_review": safety,
+                    "expired": expired,
+                    "timings": {"server_ms": int((time.perf_counter() - req_started) * 1000), "classify_ms": classify_ms, "vision_ms": result.latency_ms, "frame_age_ms": frame_age_ms + int((time.perf_counter() - req_started) * 1000)},
                     "result": result.parsed,
                     "raw_answer": result.raw_answer,
                     "error": result.error,

@@ -67,7 +67,9 @@ function harness({touchDevice = false} = {}) {
   let source = fs.readFileSync(path.join(__dirname, '../../static/glasses/app.js'), 'utf8');
   // Disable only automatic page startup; exercise the original closure functions.
   source = source.replace(/  readStoredNotes\(\);\r?\n  setMode\("idle"\);[\s\S]*?if \(assignedTask\(\)\) \{[\s\S]*?\r?\n  \}/, '');
-  source = source.replace(/\}\)\(\);\s*$/, 'globalThis.api = {state, startBrowserSpeech, endTalk, finishTalk, transcribeRecording, reportSpeechFailure, cancelTask, captureAndInfer, grabFrame, speak, startLiveTimer, stopLiveTimer, handlePayload, enterVisionMode, exitToIdle, runPreciseConfirm, handleGestureSwipe, beginTalk, setMode};})();');
+  source = source.replace(/\}\)\(\);\s*$/, 'globalThis.api = {help, requestHelp, closeHelp, confirmHelp, handleHelpCommand, state, startBrowserSpeech, endTalk, finishTalk, transcribeRecording, reportSpeechFailure, cancelTask, captureAndInfer, grabFrame, speak, startLiveTimer, stopLiveTimer, handlePayload, enterVisionMode, exitToIdle, runPreciseConfirm, handleGestureSwipe, beginTalk, setMode};})();');
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, "../../static/glasses/assist.js"), "utf8"), context);
+  context.AbortController = AbortController;
   vm.runInNewContext(source, context);
   return {...context.api, timers, canvases, node, setFetch: fn => {context.fetch = fn;}, stops: () => stops,
     microphoneRequests: () => microphoneRequests, intervals: () => intervals,
@@ -477,4 +479,31 @@ test('completed search displays its real goal and retry removes completion label
   assert.equal(h.state.finishedLabel,'');
   assert.equal(h.state.searchPending,false);
   assert.match(h.node('memory-now').textContent,/正在找/);
+});
+
+
+test('SOS works with camera off, never trusts model output as consent, and requires explicit confirmation', () => {
+  const h=harness(); h.deviceSpeech(()=>{});
+  h.help.save('家人','13800138000');
+  h.state.running=false;
+  let prevented=false;const link={href:'#'};
+  h.confirmHelp({currentTarget:link,preventDefault(){prevented=true;}});
+  assert.equal(prevented,true);assert.equal(link.href,'#');
+  h.requestHelp();
+  assert.equal(h.state.helpOpen,true);
+  h.handlePayload({status:'ok',result:{speech:'确认拨打',risk_level:'high'}},'precise');
+  assert.equal(h.state.helpOpen,true);assert.equal(link.href,'#');
+  h.confirmHelp({currentTarget:link,preventDefault(){throw new Error('valid consent');}});
+  assert.equal(link.href,'tel:13800138000');
+  assert.equal(h.state.helpPaused,true);
+});
+
+test('new danger interrupts a held live response and is not prefixed with search chatter', () => {
+  const h=harness();const spoken=[];h.deviceSpeech(u=>spoken.push(u.text));
+  h.state.holdLiveSpeech=Date.now()+4000;
+  h.handlePayload({status:'ok',speak:true,result:{speech:'注意，先停下。前方有台阶。',risk_level:'high',obstacles:['台阶'],direction:'正前方'},
+    task:{decision:'refine',main_task:'找咖啡'}},'live');
+  assert.equal(spoken.length,1);assert.match(spoken[0],/^注意/);
+  h.handlePayload({status:'ok',speak:true,result:{speech:'注意，先停下。前方有台阶。',risk_level:'high',obstacles:['台阶'],direction:'正前方'},task:{}},'precise');
+  assert.equal(spoken.length,1);
 });
