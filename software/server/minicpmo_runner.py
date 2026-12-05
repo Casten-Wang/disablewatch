@@ -177,6 +177,8 @@ class MiniCPMOAccessibilityRunner:
             except Exception:
                 return "我在听。你要找东西，或者问往哪边走，直接说就行。"
         live = needs_live_info(spoken)
+        if live and not self._search_ready():
+            return "我没查到最新的消息。你要找东西或问路，直接说就行。"
         prior = []
         for item in history or []:
             if not isinstance(item, dict):
@@ -211,6 +213,12 @@ class MiniCPMOAccessibilityRunner:
         if live:
             return "我没查到最新的消息。你要找东西或问路，直接说就行。"
         return "我在听。你要找东西，或者问往哪边走，直接说就行。"
+
+    def _search_ready(self) -> bool:
+        if self.gateway is None:
+            return False
+        profile = self.gateway._text_profile()
+        return "mimo" in profile.model.lower()
 
     def reply_from_notes(self, question: str, memories: List[str]) -> str:
         """只根据检索到的记要回答。没有记要就不编。"""
@@ -452,11 +460,25 @@ def normalize_result(value: Dict[str, Any]) -> Dict[str, Any]:
         "level": level,
         "slot": slot,
         "place_index": place_index,
+        "target_visible": _as_optional_bool(value.get("target_visible")),
     }
 
 
 ALLOWED_LEVELS = {"手高这一层", "再高一层", "再矮一层", "最上面", "最下面", "靠近你这一侧", "靠里"}
 ALLOWED_SLOTS = {"最左", "靠左", "中间", "靠右", "最右"}
+
+
+def _as_optional_bool(value: Any):
+    if value is None or value == "":
+        return None
+    if isinstance(value, bool):
+        return value
+    text = str(value).strip().lower()
+    if text in {"true", "1", "yes", "是", "有", "看到"}:
+        return True
+    if text in {"false", "0", "no", "否", "没有", "没看到"}:
+        return False
+    return None
 
 
 def _choice(value: Any, allowed: set) -> str:
@@ -650,7 +672,15 @@ def humanize_search_speech(
     )
     if should_help:
         direction = str(result.get("direction") or "未确定")
-        seen = direction != "未确定" or bool(result.get("anchor"))
+        visible = result.get("target_visible", None)
+        if visible is False:
+            seen = False
+            direction = "未确定"
+            result["direction"] = "未确定"
+        elif visible is True:
+            seen = direction in {"左侧", "左前方", "正前方", "右前方", "右侧"}
+        else:
+            seen = direction != "未确定" or bool(result.get("anchor"))
         speech = compose_find_speech(
             goal,
             direction=direction,

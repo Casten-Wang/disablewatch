@@ -708,6 +708,21 @@ def _build_asr_handler(runner: MiniCPMOAccessibilityRunner) -> ASRHandler:
         )
     model_base = os.getenv("MODEL_API_BASE_URL", "").strip()
     model_key = os.getenv("MODEL_API_KEY", "").strip()
+    if not model_base:
+        primary = getattr(runner, "gateway", None)
+        profile = None
+        if primary is not None:
+            profile = primary.profiles.get(primary.default_profile)
+        if profile is not None:
+            model_base = profile.base_url
+            model_key = model_key or profile.api_key
+    if model_base and model_key and "siliconflow" in model_base:
+        return ASRHandler(
+            mock=False,
+            base_url=model_base,
+            api_key=model_key,
+            model=os.getenv("ASR_MODEL", "").strip() or "FunAudioLLM/SenseVoiceSmall",
+        )
     if model_base and model_key and "xiaomimimo.com" in model_base:
         return ASRHandler(
             mock=False,

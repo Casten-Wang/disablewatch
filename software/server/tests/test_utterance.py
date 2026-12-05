@@ -72,6 +72,8 @@ class UtteranceUnderstandingTests(unittest.TestCase):
         self.assertTrue(object_found(seen, "find_product"))
         self.assertFalse(object_found(missing, "find_product"))
         self.assertFalse(object_found(seen, "guide_way"))
+        hidden = dict(seen, target_visible=False)
+        self.assertFalse(object_found(hidden, "find_product"))
 
 
 @unittest.skipIf(TestClient is None, "未安装 fastapi，跳过接口测试")
