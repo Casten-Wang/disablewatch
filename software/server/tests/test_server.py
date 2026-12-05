@@ -118,13 +118,21 @@ class ServerMiniProgramTests(unittest.TestCase):
         )
         self.assertEqual(response.status_code, 413)
 
-    def test_glasses_boot_script_uses_this_sites_token(self):
-        script = self.client.get("/glasses/boot.js")
-        self.assertEqual(script.status_code, 200)
-        self.assertIn("javascript", script.headers.get("content-type", ""))
-        self.assertIn('window.__GLASSES_LOCAL_TOKEN="secret"', script.text)
-        page = self.client.get("/glasses/")
-        self.assertNotIn("secret", page.text)
+    def test_public_glasses_resources_do_not_disclose_token(self):
+        for resource in ("/glasses/boot.js", "/glasses/", "/glasses/app.js"):
+            response = self.client.get(resource)
+            self.assertNotIn('window.__GLASSES_LOCAL_TOKEN="secret"', response.text)
+            if resource.endswith("boot.js"):
+                self.assertEqual(response.status_code, 404)
+
+    def test_nonascii_token_is_rejected_without_server_error(self):
+        response = self.client.get("/models", headers=[(b"X-App-Token", b"\xff")])
+        self.assertEqual(response.status_code, 401)
+
+    def test_invalid_utf8_json_is_a_client_error(self):
+        response = self.client.post("/journal/remember", content=b'{"text":"\xff"}',
+                                    headers={"X-App-Token": "secret"})
+        self.assertEqual(response.status_code, 400)
 
     def test_glasses_page_is_served(self):
         page = self.client.get("/glasses/")

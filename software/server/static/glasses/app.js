@@ -218,8 +218,6 @@
   }
 
   function pageToken() {
-    const injected = String(window.__GLASSES_LOCAL_TOKEN || "").trim();
-    if (injected) return injected;
     return (localStorage.getItem("glassesToken") || "").trim();
   }
 
@@ -411,6 +409,7 @@
 
   function startLiveTimer(skipImmediate) {
     stopLiveTimer();
+    if (!state.running) return;
     if (!skipImmediate) captureAndInfer("live");
     state.timer = setInterval(() => captureAndInfer("live"), LIVE_MS);
   }
@@ -842,8 +841,9 @@
     rec.interimResults = true;
     rec._stopRequested = false;
     rec._text = "";
+    rec._prefix = "";
     rec.onresult = (event) => {
-      rec._text = Array.from(event.results)
+      rec._text = rec._prefix + Array.from(event.results)
         .map((item) => item[0].transcript)
         .join("")
         .trim();
@@ -851,6 +851,7 @@
     };
     rec.onend = () => {
       if (!state.recording || rec._stopRequested || state.browserRec !== rec) return;
+      rec._prefix = rec._text;
       setTimeout(() => {
         if (!state.recording || rec._stopRequested || state.browserRec !== rec) return;
         try {
@@ -920,7 +921,7 @@
     if (!state.recording || state.ending) return;
     state.ending = true;
     setStatus("正在识别", "正在识别刚才的话。");
-    const browserText = silent ? "" : await stopBrowserSpeech();
+    const browserText = await stopBrowserSpeech();
     const blob = await takeRecording();
     if (silent) {
       finishTalk(null);
@@ -992,7 +993,7 @@
       state.holdLiveSpeech = Date.now() + 4000;
       startLiveTimer(true);
     } finally {
-      if (!state.recording) openMic({ announce: false });
+      if (state.running && !state.recording) openMic({ announce: false });
     }
   }
 

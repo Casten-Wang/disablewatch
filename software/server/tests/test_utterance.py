@@ -164,3 +164,18 @@ class UtteranceInferTests(unittest.TestCase):
         self.assertFalse(body["sensors"]["tof"])
         self.assertNotIn("米", body["result"]["speech"])
         self.assertNotIn("500", body["result"]["speech"])
+
+
+    def test_explanations_reach_chat_through_the_infer_endpoint(self):
+        runner = MiniCPMOAccessibilityRunner(mock=True)
+        runner.load()
+        client = TestClient(create_app(runner, app_token="explain", task_store=TaskMemoryStore()))
+        for text in ("为什么天是蓝的", "这是什么意思", "为什么价格上涨"):
+            with self.subTest(text=text):
+                response = client.post("/infer",
+                    files={"image": ("scene.jpg", b"fake-jpeg", "image/jpeg")},
+                    data={"spoken_text": text, "session_id": text},
+                    headers={"X-App-Token": "explain"})
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.json()["understanding"]["kind"], "chat")
+                self.assertFalse(response.json()["sensors"]["camera"])

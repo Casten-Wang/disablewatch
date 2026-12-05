@@ -71,7 +71,7 @@ def _header_token(x_app_token: str, authorization: str) -> str:
 def _tokens_match(expected: str, incoming: str) -> bool:
     if not expected or not incoming:
         return False
-    return hmac.compare_digest(expected, incoming)
+    return hmac.compare_digest(expected.encode("utf-8"), incoming.encode("utf-8"))
 
 
 def _scoped_user(user_id: str, memory_key: str, *, required: bool) -> str:
@@ -120,7 +120,7 @@ async def _read_json(request: Request, limit: int = 65536, detail: str = "需要
     raw = b"".join(chunks)
     try:
         payload = json.loads(raw) if raw else None
-    except json.JSONDecodeError as exc:
+    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
         raise HTTPException(status_code=400, detail=detail) from exc
     if not isinstance(payload, dict):
         raise HTTPException(status_code=400, detail=detail)
@@ -669,15 +669,6 @@ def create_app(
         return {"action": "save", "heard": text, "speech": "已经记下。", "stored_on": "phone"}
 
     if os.path.isdir(GLASSES_DIR):
-
-        @app.get("/glasses/boot.js", include_in_schema=False)
-        def glasses_boot():
-            body = "window.__GLASSES_LOCAL_TOKEN=" + json.dumps(required_token) + ";\n"
-            return Response(
-                content=body,
-                media_type="application/javascript",
-                headers={"Cache-Control": "no-store"},
-            )
 
         @app.get("/", include_in_schema=False)
         def root_entry():
