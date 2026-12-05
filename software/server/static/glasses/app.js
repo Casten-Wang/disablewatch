@@ -57,6 +57,7 @@
     question: DEFAULT_QUESTION,
     mainTask: "",
     finishedLabel: "",
+    searchPending: false,
     lastResult: null,
     lastSpeakAt: 0,
     holdLiveSpeech: 0,
@@ -208,7 +209,8 @@
     const now = document.getElementById("memory-now");
     const goal = displayGoal(mainTask);
     if (now) {
-      if (goal) now.textContent = `正在找：${goal}`;
+      if (goal && state.searchPending) now.textContent = `待你确认：${goal}`;
+      else if (goal) now.textContent = `正在找：${goal}`;
       else if (state.finishedLabel) now.textContent = `已经找到：${state.finishedLabel}`;
       else now.textContent = "正在找：还没有";
     }
@@ -353,6 +355,7 @@
       if (!res.ok) throw new Error(payload.detail || "取消失败");
       state.mainTask = "";
       state.finishedLabel = "";
+      state.searchPending = false;
       state.question = DEFAULT_QUESTION;
       renderMemory({}, "");
       const speech = payload.speech || "好，这个不找了。";
@@ -844,16 +847,21 @@
     const task = payload.task || {};
     const found = task.completed === true || task.decision === "done";
     const located = task.stage === "located";
+    const wasPending = state.searchPending;
+    const pending = Boolean(task.awaiting_confirmation) || located || task.stage === "candidate";
     const incoming = String(task.main_task || (result && result.main_task) || "").trim();
     if (task.decision === "cancel") {
+      state.searchPending = false;
       state.finishedLabel = "";
       state.mainTask = "";
       state.question = DEFAULT_QUESTION;
     } else if (found) {
-      state.finishedLabel = shortGoal(incoming || state.mainTask) || state.finishedLabel || "它";
+      state.searchPending = false;
+      state.finishedLabel = shortGoal(task.target || incoming || state.mainTask) || state.finishedLabel || "它";
       state.mainTask = "";
       state.question = DEFAULT_QUESTION;
     } else if (incoming) {
+      state.searchPending = pending;
       state.finishedLabel = "";
       state.mainTask = incoming;
     }
@@ -872,7 +880,7 @@
       (result && (result.speech || result.action)) || "请再试一次。"
     );
     const speakNow = payload.speak !== false &&
-      (mode === "precise" || found || shouldSpeak(state.lastResult, result));
+      (mode === "precise" || found || (pending && !wasPending) || shouldSpeak(state.lastResult, result));
     if (mode === "live" && now < state.holdLiveSpeech && !found) {
       state.lastResult = result;
       return;
@@ -885,8 +893,6 @@
     setRiskClass(risk);
     if (found) {
       setStatus("已经找到", speakNow ? speech : "");
-      const nowLine = document.getElementById("memory-now");
-      if (nowLine) nowLine.textContent = "正在找：已经找到";
     } else {
       setStatus(located ? "已定位，等你确认" : task.stage === "candidate" ? "发现候选，待核对" : hunting ? `正在帮你找${hunting}` : "正在看", speakNow ? speech : "");
     }
