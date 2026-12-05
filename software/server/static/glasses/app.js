@@ -1,5 +1,5 @@
 (function () {
-  const LIVE_MS = 2500;
+  const LIVE_MS = 350;
   const SPEAK_GAP_MS = 4000;
   const SWIPE_THRESHOLD = 24;
   const UP_COOLDOWN_MS = 300;
@@ -72,6 +72,7 @@
     voiceTurn: 0,
     lastSpeechFailure: "",
     pendingSpeech: [],
+    liveEpoch: 0,
   };
 
   dropUnchosenRemoteApi();
@@ -425,12 +426,25 @@
     await state.audio.play();
   }
 
-  async function speak(text) {
+  async function speak(text, cloudOnly) {
     if (state.recording) return;
     const spoken = String(text || "").trim().slice(0, 200);
     if (!spoken) return;
     stopSpeak();
     const token = state.speakToken;
+    if (!cloudOnly && window.speechSynthesis && typeof window.speechSynthesis.getVoices === "function") {
+      const voice = window.speechSynthesis.getVoices().find((item) => /^zh/i.test(item.lang));
+      if (voice && typeof SpeechSynthesisUtterance !== "undefined") {
+        try {
+          const utterance = new SpeechSynthesisUtterance(spoken);
+          utterance.voice = voice;
+          utterance.lang = voice.lang;
+          utterance.onerror = () => { if (token === state.speakToken && !state.recording) speak(spoken, true); };
+          window.speechSynthesis.speak(utterance);
+          return;
+        } catch (error) { /* Fall back to cloud TTS when device speech is unavailable. */ }
+      }
+    }
     const cached = ttsCache.get(spoken);
     if (cached) {
       ttsCache.delete(spoken);
@@ -488,13 +502,11 @@
       return false;
     }
     refreshHighlights();
+    startLiveTimer(false);
     await openMic({ announce: false });
     if (epoch !== state.mediaEpoch) return false;
-    if (announce && !state.recording) {
+    if (announce && !state.recording && !state.lastResult) {
       await speak("开始视觉识别。");
-    }
-    if (state.running && state.mode === "vision" && !state.recording) {
-      startLiveTimer(false);
     }
     return true;
   }
@@ -533,6 +545,7 @@
     if (direction === "up") {
       if (state.mode === "idle") return enterVisionMode({ announce: true });
       if (state.mode === "vision") return runPreciseConfirm();
+      if (state.mode === "precise") setStatus("正在确认", "正在确认这一帧，可左滑继续说话。");
     } else if (direction === "down") {
       if (state.mode === "vision" || state.mode === "precise" || state.mode === "voice") {
         return exitToIdle({ announce: true });
@@ -547,121 +560,143 @@
   function bindScreenGestures(screen) {
     if (!screen) return;
     let active = null;
+    let preferTouch = "ontouchstart" in window || Number(navigator.maxTouchPoints || 0) > 0;
+    let suppressClickUntil = 0;
+    let suppressClickTarget = null;
     let wheelSumY = 0;
     let wheelSumX = 0;
     let wheelResetTimer = null;
     let wheelCooldownUntil = 0;
-
-    const threshold = () => Math.max(20, Math.min(32, Math.round((screen.clientWidth || 340) * 0.07)));
+    const threshold = () => Math.max(12, Math.min(20, Math.round((screen.clientWidth || 340) * 0.04)));
     const directionOf = (dx, dy) => {
-      const x = Math.abs(dx);
-      const y = Math.abs(dy);
-      const minimum = threshold();
-      if (x >= minimum && x >= y * 1.05) return dx < 0 ? "left" : "right";
-      if (y >= minimum && y >= x * 1.05) return dy < 0 ? "up" : "down";
-      return "";
+      const x = Math.abs(dx), y = Math.abs(dy);
+      if (Math.max(x, y) < threshold()) return "";
+      return x > y ? (dx < 0 ? "left" : "right") : (dy < 0 ? "up" : "down");
     };
-
-    const isBlockedControl = (target) =>
-      Boolean(
-        target &&
-          target.closest &&
-          target.closest("#talk-btn, #cancel-task, #reconnect-mic, input, textarea, [role='dialog']")
-      );
-
-    screen.addEventListener("pointerdown", (event) => {
+    const isBlockedControl = (target) => Boolean(target && target.closest &&
+      target.closest("#cancel-task, #reconnect-mic, #open-settings, input, textarea, [role='dialog']"));
+    const suppressClick = (gesture) => {
+      suppressClickUntil = Date.now() + 400;
+      suppressClickTarget = gesture.target;
+    };
+    screen.addEventListener("click", (event) => {
+      const target = suppressClickTarget;
+      if (event.detail !== 0 && Date.now() < suppressClickUntil && target &&
+          (event.target === target || (target.contains && target.contains(event.target)))) {
+        event.preventDefault();
+        event.stopPropagation();
+        suppressClickUntil = 0;
+      }
+    }, true);
+    const start = (event) => {
       if (event.button !== 0 && event.pointerType === "mouse") return;
-      if (event.isPrimary === false || active) return;
-      if (isBlockedControl(event.target)) return;
-      active = {
-        pointerId: event.pointerId,
-        startX: event.clientX,
-        startY: event.clientY,
-        voiceActive: false,
-        handled: false,
-      };
-      try {
-        screen.setPointerCapture(event.pointerId);
-      } catch (error) {
-        /* 捕获失败时依赖 window pointerup 收尾 */
+      if (event.isPrimary === false || active || isBlockedControl(event.target)) return;
+      active = {pointerId: event.pointerId, startX: event.clientX, startY: event.clientY,
+        target: event.target, touch: event.touchAdapter, voiceActive: false, handled: false, voiceAt: 0};
+      if (!event.touchAdapter) {
+        try { screen.setPointerCapture(event.pointerId); } catch (error) { /* Window handles release. */ }
       }
-    });
-
-    const onPointerMove = (event) => {
-      if (!active || active.pointerId !== event.pointerId || active.handled) return;
-      const dx = event.clientX - active.startX;
-      const dy = event.clientY - active.startY;
-      if (Math.abs(dx) > 6 || Math.abs(dy) > 6) {
-        if (event.cancelable) event.preventDefault();
-      }
-      const direction = directionOf(dx, dy);
-      if (direction === "left" && state.mode === "vision") {
-        active.voiceActive = true;
-        active.handled = true;
-        setMode("voice");
+    };
+    const trigger = (gesture, direction, held) => {
+      if (!direction) return;
+      if (direction === "left") {
+        if (state.mode !== "vision" && state.mode !== "precise") return;
+        gesture.voiceActive = true;
+        gesture.voiceAt = Date.now();
+        gesture.handled = true;
+        suppressClick(gesture);
         hapticPulse(30);
         ensureAudioContext();
-        beginTalk({ holdToRelease: true });
-      } else if (direction && direction !== "left") {
-        active.handled = true;
+        beginTalk({holdToRelease: held});
+      } else {
+        gesture.handled = true;
+        suppressClick(gesture);
+        hapticPulse(20);
         handleGestureSwipe(direction);
       }
     };
-
-    const finishGesture = (event) => {
+    const move = (event) => {
       if (!active || active.pointerId !== event.pointerId) return;
-      const current = active;
+      const dx = event.clientX - active.startX, dy = event.clientY - active.startY;
+      if (event.cancelable && (Math.abs(dx) > 5 || Math.abs(dy) > 5)) event.preventDefault();
+      if (!active.handled) trigger(active, directionOf(dx, dy), true);
+    };
+    const finish = (event) => {
+      if (!active || active.pointerId !== event.pointerId) return;
+      const gesture = active;
       active = null;
-      if (current.voiceActive) {
-        endTalk(false);
+      if (gesture.voiceActive) {
+        if (event.cancelable) event.preventDefault();
+        // A quick flick starts a sentence; holding still supports release-to-send.
+        if (Date.now() - gesture.voiceAt < 250 || !state.mediaRecorder) {
+          state.holdToRelease = false;
+          showListening();
+          if (state.recording && state.mediaRecorder) startSilenceWatch(state.stream);
+        } else {
+          endTalk(false);
+        }
         return;
       }
-      if (current.handled) return;
-      const dx = event.clientX - current.startX;
-      const dy = event.clientY - current.startY;
-      const direction = directionOf(dx, dy);
-      if (direction && direction !== "left") handleGestureSwipe(direction);
+      if (!gesture.handled) trigger(gesture, directionOf(event.clientX - gesture.startX, event.clientY - gesture.startY), false);
+      if (gesture.handled && event.cancelable) event.preventDefault();
     };
-
-    const cancelGesture = (event) => {
-      if (!active || active.pointerId !== event.pointerId) return;
-      const wasVoice = active.voiceActive;
+    const cancel = (event) => {
+      if (!active || (event && active.pointerId !== event.pointerId)) return;
+      const voice = active.voiceActive;
       active = null;
-      if (wasVoice) endTalk(true);
+      if (voice) endTalk(true);
     };
-
-    screen.addEventListener("pointermove", onPointerMove, { passive: false });
-    screen.addEventListener("pointerup", finishGesture);
-    screen.addEventListener("pointercancel", cancelGesture);
-    window.addEventListener("pointermove", onPointerMove);
-    window.addEventListener("pointerup", finishGesture);
-    window.addEventListener("pointercancel", cancelGesture);
-
-    screen.addEventListener(
-      "wheel",
-      (event) => {
-        if (isBlockedControl(event.target)) return;
-        if (event.cancelable) event.preventDefault();
-        const now = Date.now();
-        if (now < wheelCooldownUntil) return;
-        const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? (screen.clientHeight || 600) : 1;
-        wheelSumY += (event.deltaY || 0) * unit;
-        wheelSumX += (event.deltaX || 0) * unit;
-        if (wheelResetTimer) clearTimeout(wheelResetTimer);
-        wheelResetTimer = setTimeout(() => {
-          wheelSumY = 0;
-          wheelSumX = 0;
-        }, 140);
-        if (Math.abs(wheelSumY) >= SWIPE_THRESHOLD + 12 && Math.abs(wheelSumY) >= Math.abs(wheelSumX) * 1.05) {
-          const dir = wheelSumY > 0 ? "up" : "down";
-          wheelSumY = 0;
-          wheelSumX = 0;
-          wheelCooldownUntil = now + 400;
-          handleGestureSwipe(dir);
-        }
-      },
-      { passive: false }
-    );
+    const pointer = (callback) => (event) => {
+      if (preferTouch && event.pointerType === "touch") return;
+      callback(event);
+    };
+    screen.addEventListener("pointerdown", pointer(start));
+    screen.addEventListener("pointermove", pointer(move), {passive:false});
+    screen.addEventListener("pointerup", pointer(finish));
+    screen.addEventListener("pointercancel", pointer(cancel));
+    window.addEventListener("pointermove", pointer(move), {passive:false});
+    window.addEventListener("pointerup", pointer(finish));
+    window.addEventListener("pointercancel", pointer(cancel));
+    window.addEventListener("blur", () => cancel());
+    const adapt = (event, touch) => ({pointerId: `touch:${touch.identifier}`, pointerType:"touch", touchAdapter:true,
+      clientX:touch.clientX, clientY:touch.clientY, target:event.target, cancelable:event.cancelable,
+      preventDefault:() => event.preventDefault()});
+    screen.addEventListener("touchstart", (event) => {
+      preferTouch = true;
+      if (event.touches.length !== 1) { cancel(); return; }
+      if (active && !active.touch) cancel();
+      start(adapt(event, event.changedTouches[0]));
+    }, {capture:true, passive:false});
+    const touchMove = (event) => {
+      if (event.touches.length > 1) { cancel(); return; }
+      for (const touch of Array.from(event.changedTouches || [])) move(adapt(event, touch));
+    };
+    const touchEnd = (event) => {
+      for (const touch of Array.from(event.changedTouches || [])) finish(adapt(event, touch));
+    };
+    const touchCancel = () => cancel();
+    screen.addEventListener("touchmove", touchMove, {capture:true, passive:false});
+    screen.addEventListener("touchend", touchEnd, {capture:true, passive:false});
+    screen.addEventListener("touchcancel", touchCancel, {capture:true, passive:false});
+    window.addEventListener("touchmove", touchMove, {capture:true, passive:false});
+    window.addEventListener("touchend", touchEnd, {capture:true, passive:false});
+    window.addEventListener("touchcancel", touchCancel, {capture:true, passive:false});
+    screen.addEventListener("wheel", (event) => {
+      if (isBlockedControl(event.target)) return;
+      if (event.cancelable) event.preventDefault();
+      const now = Date.now();
+      if (now < wheelCooldownUntil) return;
+      const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? (screen.clientHeight || 600) : 1;
+      wheelSumY += (event.deltaY || 0) * unit;
+      wheelSumX += (event.deltaX || 0) * unit;
+      if (wheelResetTimer) clearTimeout(wheelResetTimer);
+      wheelResetTimer = setTimeout(() => {wheelSumY = 0; wheelSumX = 0;}, 140);
+      if (Math.abs(wheelSumY) >= SWIPE_THRESHOLD + 12 && Math.abs(wheelSumY) >= Math.abs(wheelSumX)) {
+        const direction = wheelSumY > 0 ? "up" : "down";
+        wheelSumY = 0; wheelSumX = 0; wheelCooldownUntil = now + 400;
+        handleGestureSwipe(direction);
+      }
+    }, {passive:false});
   }
 
   function stopAssist() {
@@ -691,25 +726,33 @@
   function startLiveTimer(skipImmediate) {
     stopLiveTimer();
     if (!state.running || state.mode !== "vision") return;
-    if (!skipImmediate) captureAndInfer("live");
-    state.timer = setInterval(() => captureAndInfer("live"), LIVE_MS);
+    const epoch = state.liveEpoch;
+    const tick = async () => {
+      if (epoch !== state.liveEpoch || !state.running || state.mode !== "vision" || state.recording) return;
+      await captureAndInfer("live");
+      if (epoch === state.liveEpoch && state.running && state.mode === "vision" && !state.recording) {
+        state.timer = setTimeout(tick, LIVE_MS);
+      }
+    };
+    state.timer = setTimeout(tick, skipImmediate ? LIVE_MS : 0);
   }
 
   function stopLiveTimer() {
+    state.liveEpoch += 1;
     if (state.timer) {
-      clearInterval(state.timer);
+      clearTimeout(state.timer);
       state.timer = null;
     }
   }
 
-  function grabFrame(quality) {
+  function grabFrame(quality, mode) {
     const video = els.preview;
     const canvas = document.createElement("canvas");
     const w = video.videoWidth || 960;
     const h = video.videoHeight || 540;
-    const scale = Math.min(1, 960 / Math.max(w, 1));
-    canvas.width = Math.max(320, Math.round(w * scale));
-    canvas.height = Math.max(180, Math.round(h * scale));
+    const scale = Math.min(1, (mode === "live" ? 640 : 1280) / Math.max(w, h, 1));
+    canvas.width = Math.max(1, Math.round(w * scale));
+    canvas.height = Math.max(1, Math.round(h * scale));
     canvas.getContext("2d").drawImage(video, 0, 0, canvas.width, canvas.height);
     return new Promise((resolve, reject) => {
       canvas.toBlob(
@@ -743,7 +786,7 @@
       setStatus(hunting ? `正在帮你找${hunting}` : "再看一眼");
     }
     try {
-      const blob = await grabFrame(mode === "precise" ? 0.86 : 0.7);
+      const blob = await grabFrame(mode === "precise" ? 0.86 : 0.6, mode);
       const body = new FormData();
       body.append("image", blob, "scene.jpg");
       body.append("question", state.question || DEFAULT_QUESTION);
@@ -869,8 +912,7 @@
   }
 
   function bindHold(button, onStart, onEnd) {
-    button.addEventListener("pointerdown", (event) => {
-      if (event.button !== 0) return;
+    button.addEventListener("click", (event) => {
       event.preventDefault();
       if (state.recording) {
         onEnd(false);
@@ -881,7 +923,7 @@
       onStart({ holdToRelease: false });
     });
     window.addEventListener("blur", () => {
-      if (state.recording) onEnd(false);
+      if (state.recording) onEnd(true);
     });
   }
 
@@ -1063,7 +1105,7 @@
       state.mediaRecorder.start();
       setMicLine("正在收音", true);
       startBrowserSpeech();
-      if (!holdToRelease) startSilenceWatch(recordStream);
+      if (!state.holdToRelease) startSilenceWatch(recordStream);
       if (state.listenTimer) clearTimeout(state.listenTimer);
       state.listenTimer = setTimeout(() => {
         if (state.recording && !state.ending) endTalk(false);

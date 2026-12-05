@@ -40,7 +40,7 @@ class ASRHandler:
         base_url: str = "",
         api_key: str = "",
         model: str = "",
-        timeout: int = 30,
+        timeout: int = 8,
         provider: str = "",
     ) -> None:
         self.mock = mock
@@ -61,15 +61,18 @@ class ASRHandler:
         if not self.base_url:
             raise RuntimeError("ASR 服务未配置，请设置 ASR_API_BASE_URL。")
         transcribe = _transcribe_mimo if self.provider == "mimo" else _transcribe_remote
-        text = await asyncio.to_thread(
-            transcribe,
-            self.base_url,
-            self.api_key,
-            self.model,
-            audio,
-            filename,
-            self.timeout,
-        )
+        async def request():
+            for attempt in range(2):
+                try:
+                    return await asyncio.to_thread(transcribe, self.base_url, self.api_key, self.model,
+                                                   audio, filename, min(self.timeout, 4))
+                except ASRServiceError as exc:
+                    if attempt or exc.code not in {"asr_timeout", "asr_network", "asr_unavailable"}:
+                        raise
+        try:
+            text = await asyncio.wait_for(request(), timeout=self.timeout)
+        except asyncio.TimeoutError as exc:
+            raise ASRServiceError("asr_timeout", "语音识别超时，请再说一次。") from exc
         return {"text": text, "latency_ms": _elapsed_ms(started)}
 
 
@@ -112,8 +115,10 @@ def _transcribe_mimo(
             raw = response.read().decode("utf-8", errors="replace")
     except urllib.error.HTTPError as exc:
         raise _upstream_error(exc.code) from exc
+    except TimeoutError as exc:
+        raise ASRServiceError("asr_timeout", "语音识别超时，请再说一次。") from exc
     except urllib.error.URLError as exc:
-        raise RuntimeError(f"无法连接 ASR 服务：{exc.reason}") from exc
+        raise ASRServiceError("asr_network", "语音识别连接失败，请重试。") from exc
     try:
         body = json.loads(raw)
         content = body["choices"][0]["message"]["content"]
@@ -163,8 +168,10 @@ def _transcribe_remote(
             raw = response.read().decode("utf-8", errors="replace")
     except urllib.error.HTTPError as exc:
         raise _upstream_error(exc.code) from exc
+    except TimeoutError as exc:
+        raise ASRServiceError("asr_timeout", "语音识别超时，请再说一次。") from exc
     except urllib.error.URLError as exc:
-        raise RuntimeError(f"无法连接 ASR 服务：{exc.reason}") from exc
+        raise ASRServiceError("asr_network", "语音识别连接失败，请重试。") from exc
     try:
         payload = json.loads(raw)
     except ValueError as exc:

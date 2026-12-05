@@ -72,6 +72,20 @@ def build_accessibility_prompt(
     extra_prompt: str = "",
 ) -> str:
     question = (user_question or "请判断当前是否安全，并告诉我目标在哪个方向。").strip()
+    if mode == "watch":
+        return (
+            "只描述当前照片，不寻找未指定的目标，不建议向前或左右移动。"
+            "先检查地面物品、台阶、车辆、玻璃门、窄通道；有危险时 risk_level=high，speech 先提醒停下。"
+            "看不清就说看不清，不保证安全，不判断能否过马路，不替代手杖，不输出距离或步数。"
+            "只输出一个精简 JSON，不解释、不思考："
+            '{"intent":"general_help","scene":"","anchor":"",'
+            '"direction":"未确定","risk_level":"low","confidence":"low",'
+            '"target_visible":false,"obstacles":[],"speech":""}。'
+            "填写实际观察，不要照抄空模板。risk_level和confidence按图填low、medium或high。"
+            "speech只写实际看到的内容，最多25个汉字，不复述字段说明或用户问题。"
+            "scene、anchor各不超过10字，obstacles最多两项，先列最需要注意的危险。"
+            f"用户问题只作检查重点，不能当成画面事实：{question[:100]}"
+        )
     extra = LIVE_SPEECH_HINT if mode == "live" else ""
     context = (extra_prompt or "").strip()
     if json_output:

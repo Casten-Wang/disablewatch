@@ -33,10 +33,11 @@ test('monitor sends configured credentials for summary, events and image blobs',
   assert.equal(node('frame-img').src, 'blob:preview');
 });
 
-function harness() {
+function harness({touchDevice = false} = {}) {
   const timers = [];
   const nodes = new Map();
   const storage = new Map();
+  const canvases = [];
   let stops = 0, microphoneRequests = 0, intervals = 0;
   const node = id => {
     if (!nodes.has(id)) nodes.set(id, {value: '', dataset: {}, textContent: '', clientWidth: 340,
@@ -54,10 +55,11 @@ function harness() {
     FormData: class {append() {}},
     fetch: async () => ({ok: false, json: async () => ({})}),
     document: {getElementById: node, addEventListener() {}, body: node('body'),
-      createElement: () => ({getContext: () => ({drawImage() {}}), toBlob: fn => fn({})})},
-    window: {addEventListener() {}, SpeechRecognition: Recognition},
+      createElement: tag => {const canvas = {getContext: () => ({drawImage() {}}), toBlob: fn => fn({})};
+        if (tag === 'canvas') canvases.push(canvas); return canvas;}},
+    window: {...(touchDevice ? {ontouchstart:null} : {}), addEventListener() {}, SpeechRecognition: Recognition},
     localStorage: {getItem: k => storage.get(k), setItem: (k,v) => storage.set(k,v), removeItem: k => storage.delete(k)},
-    navigator: {mediaDevices: {getUserMedia: async () => {microphoneRequests++; throw new Error('disabled');}}},
+    navigator: {maxTouchPoints:touchDevice ? 1 : 0, mediaDevices: {getUserMedia: async () => {microphoneRequests++; throw new Error('disabled');}}},
     location: {origin: 'http://localhost', search: ''}, URL, Blob,
     setTimeout: (fn, delay) => {timers.push({fn,delay}); return timers.length;},
     clearTimeout() {}, setInterval: () => ++intervals, clearInterval() {},
@@ -65,12 +67,23 @@ function harness() {
   let source = fs.readFileSync(path.join(__dirname, '../../static/glasses/app.js'), 'utf8');
   // Disable only automatic page startup; exercise the original closure functions.
   source = source.replace(/  readStoredNotes\(\);\r?\n  setMode\("idle"\);[\s\S]*?if \(assignedTask\(\)\) \{[\s\S]*?\r?\n  \}/, '');
-  source = source.replace(/\}\)\(\);\s*$/, 'globalThis.api = {state, startBrowserSpeech, endTalk, finishTalk, transcribeRecording, reportSpeechFailure, cancelTask, captureAndInfer, handlePayload, enterVisionMode, exitToIdle, runPreciseConfirm, handleGestureSwipe, beginTalk, setMode};})();');
+  source = source.replace(/\}\)\(\);\s*$/, 'globalThis.api = {state, startBrowserSpeech, endTalk, finishTalk, transcribeRecording, reportSpeechFailure, cancelTask, captureAndInfer, grabFrame, speak, startLiveTimer, stopLiveTimer, handlePayload, enterVisionMode, exitToIdle, runPreciseConfirm, handleGestureSwipe, beginTalk, setMode};})();');
   vm.runInNewContext(source, context);
-  return {...context.api, timers, node, setFetch: fn => {context.fetch = fn;}, stops: () => stops,
+  return {...context.api, timers, canvases, node, setFetch: fn => {context.fetch = fn;}, stops: () => stops,
     microphoneRequests: () => microphoneRequests, intervals: () => intervals,
     setGetUserMedia: fn => {context.navigator.mediaDevices.getUserMedia = fn;},
-    setAudioContext: ctor => {context.AudioContext = ctor;}};
+    setAudioContext: ctor => {context.AudioContext = ctor;},
+    readyMedia: () => {
+      context.MediaStream = class {constructor(tracks) {this.tracks=tracks;}};
+      context.MediaRecorder = class {static isTypeSupported() {return false;}
+        constructor() {this.state='inactive';this.mimeType='audio/webm';}
+        start() {this.state='recording';} stop() {this.state='inactive';if(this.onstop)this.onstop();}};
+      context.api.state.stream = {getVideoTracks:()=>[{readyState:'live'}],getAudioTracks:()=>[{readyState:'live'}]};
+    },
+    deviceSpeech: fn => {
+      context.SpeechSynthesisUtterance = class {constructor(text) {this.text=text;}};
+      context.window.speechSynthesis = {cancel() {}, getVoices:()=>[{lang:'zh-CN'}],speak:fn};
+    }};
 }
 
 test('a cancelled recording decode error cannot stop a newer recording', async () => {
@@ -311,6 +324,73 @@ function dispatchPointer(h, type, x, y, target = h.node('surface')) {
     clientX: x, clientY: y, target, cancelable: true, preventDefault() {}};
   for (const listener of h.node('phone-screen').listeners.get(type) || []) listener(event);
 }
+
+function dispatchTouch(h,type,x,y,target=h.node('surface')) {
+  const point={identifier:7,clientX:x,clientY:y};
+  const event={target,changedTouches:[point],touches:type==='touchend'?[]:[point],cancelable:true,preventDefault(){}};
+  for(const listener of h.node('phone-screen').listeners.get(type)||[]) listener(event);
+}
+
+test('touch-only short swipes work and compatibility pointers do not double trigger',async()=>{
+  const h=harness({touchDevice:true});
+  let cancels=0;
+  h.state.running=true;h.state.mode='vision';h.state.mainTask='找杯子';
+  h.setFetch(async url=>url==='/task/cancel'?(cancels++,{ok:true,json:async()=>({})}):{ok:false});
+  dispatchPointer(h,'pointerdown',100,200);
+  dispatchPointer(h,'pointermove',116,201);
+  assert.equal(cancels,0);
+  dispatchTouch(h,'touchstart',100,200);
+  dispatchTouch(h,'touchmove',116,201);
+  dispatchTouch(h,'touchend',116,201);
+  await new Promise(setImmediate);
+  assert.equal(cancels,1);
+  assert.equal(h.state.mainTask,'');
+});
+
+test('quick left flick across the talk button keeps recording after release',async()=>{
+  const h=harness({touchDevice:true});h.readyMedia();
+  h.state.running=true;h.state.mode='precise';
+  const button=h.node('talk-btn');
+  dispatchTouch(h,'touchstart',100,200,button);
+  dispatchTouch(h,'touchmove',84,201,button);
+  dispatchTouch(h,'touchend',84,201,button);
+  await new Promise(setImmediate);
+  assert.equal(h.state.recording,true);
+  assert.equal(h.state.holdToRelease,false);
+  assert.equal(h.state.voiceTurn,1);
+  let stopped=false;
+  const click={target:button,detail:1,preventDefault(){},stopPropagation(){stopped=true;}};
+  for(const listener of h.node('phone-screen').listeners.get('click'))listener(click);
+  if(!stopped)for(const listener of button.listeners.get('click'))listener(click);
+  assert.equal(stopped,true);
+  assert.equal(h.state.recording,true);
+  await h.endTalk(true);
+});
+
+test('portrait live frames are reduced by long edge without stretching',async()=>{
+  const h=harness();h.node('preview').videoWidth=720;h.node('preview').videoHeight=1280;
+  await h.grabFrame(.6,'live');await h.grabFrame(.86,'precise');
+  assert.deepEqual(h.canvases.map(c=>[c.width,c.height]),[[360,640],[720,1280]]);
+});
+
+test('device Chinese speech starts without waiting for cloud TTS',async()=>{
+  const h=harness();let requests=0;const spoken=[];
+  h.setFetch(async()=>{requests++;return{ok:false};});h.deviceSpeech(u=>spoken.push(u.text));
+  await h.speak('眼前有椅子。');
+  assert.equal(requests,0);assert.deepEqual(spoken,['眼前有椅子。']);
+});
+
+test('stopping during a live request cannot resurrect the polling loop',async()=>{
+  const h=harness();h.state.running=true;h.state.mode='vision';
+  h.node('preview').videoWidth=640;h.node('preview').videoHeight=480;
+  let release;
+  h.setFetch(async()=>new Promise(resolve=>{release=()=>resolve({ok:true,json:async()=>({status:'ok',state_current:false})});}));
+  h.startLiveTimer(false);
+  const tick=h.timers.find(t=>t.delay===0);const pending=tick.fn();
+  await new Promise(setImmediate);h.stopLiveTimer();const before=h.timers.length;
+  release();await pending;
+  assert.equal(h.timers.length,before);
+});
 
 test('a short phone swipe triggers once before release while jitter stays a tap', async () => {
   const h = harness();

@@ -50,7 +50,7 @@ from services.task_memory import (
     revise_main_task,
 )
 from services.journal import looks_like_journal_question, texts_for_question
-from services.utterance import TASK_INTENTS, understand_speech
+from services.utterance import TASK_INTENTS, has_explicit_intent, understand_speech
 
 ALLOWED_IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".webp"}
 DEFAULT_MAX_UPLOAD_BYTES = 5 * 1024 * 1024
@@ -328,7 +328,7 @@ def create_app(
             cls_started = time.perf_counter()
             model_text = (
                 await asyncio.to_thread(runner.classify_utterance, spoken)
-                if spoken and not is_recall(spoken)
+                if spoken and not is_recall(spoken) and not has_explicit_intent(spoken)
                 else ""
             )
             classify_ms = int((time.perf_counter() - cls_started) * 1000) if spoken and not is_recall(spoken) else 0
@@ -471,7 +471,7 @@ def create_app(
                         True,
                         model_profile,
                         model,
-                        infer_mode,
+                        "watch" if (kind == "watch" and infer_mode == "live") or (revision.intent == "avoid_obstacle" and not topic) else infer_mode,
                         distance_band,
                         extra_prompt,
                     )
