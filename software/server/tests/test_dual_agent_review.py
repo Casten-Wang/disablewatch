@@ -119,6 +119,53 @@ class ReviewTests(unittest.TestCase):
 
 
 class ReviewConcurrencyTests(unittest.IsolatedAsyncioTestCase):
+    async def test_conflicting_directions_cannot_complete_the_search(self):
+        from services.task_memory import TaskMemoryStore
+        runner = MiniCPMOAccessibilityRunner(mock=True)
+        runner.load()
+        started = [threading.Event(), threading.Event()]
+        release = [threading.Event(), threading.Event()]
+        count = 0
+        def infer(*args):
+            nonlocal count
+            which = count
+            count += 1
+            started[which].set()
+            if not release[which].wait(3):
+                raise RuntimeError('test timeout')
+            return InferenceResult('draft', 1, parsed={'speech': '看到了。',
+                'direction': '左侧' if which == 0 else '右侧', 'confidence': 'high',
+                'target_visible': True, 'anchor': '货架', 'level': '手高这一层',
+                'risk_level': 'low', 'intent': 'find_product'})
+        runner.infer_image = infer
+        store = TaskMemoryStore()
+        app = create_app(runner, app_token='', task_store=store)
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://test') as client:
+            async def post():
+                return await client.post('/infer', data={'session_id': 'conflict-completion', 'spoken_text': '帮我找可乐'},
+                                         files={'image': ('test.jpg', b'image', 'image/jpeg')})
+            first = asyncio.create_task(post())
+            second = None
+            try:
+                self.assertTrue(await asyncio.to_thread(started[0].wait, 2))
+                second = asyncio.create_task(post())
+                self.assertTrue(await asyncio.to_thread(started[1].wait, 2))
+                release[0].set()
+                await first
+                release[1].set()
+                response = (await second).json()
+                self.assertIn('左右对不上', response['result']['speech'])
+                self.assertEqual(response['result']['direction'], '未确定')
+                self.assertFalse(response['task']['found'])
+                self.assertNotEqual(response['result']['task_decision'], 'done')
+                self.assertFalse(store.get('conflict-completion').done)
+            finally:
+                for event in release:
+                    event.set()
+                await first
+                if second is not None:
+                    await second
+
     async def test_overlapping_chat_shares_pending_question_without_safety_call(self):
         runner = MiniCPMOAccessibilityRunner(mock=True)
         runner.load()

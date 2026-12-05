@@ -69,8 +69,35 @@ function harness() {
   vm.runInNewContext(source, context);
   return {...context.api, timers, node, setFetch: fn => {context.fetch = fn;}, stops: () => stops,
     microphoneRequests: () => microphoneRequests, intervals: () => intervals,
-    setGetUserMedia: fn => {context.navigator.mediaDevices.getUserMedia = fn;}};
+    setGetUserMedia: fn => {context.navigator.mediaDevices.getUserMedia = fn;},
+    setAudioContext: ctor => {context.AudioContext = ctor;}};
 }
+
+test('a cancelled recording decode error cannot stop a newer recording', async () => {
+  const h = harness();
+  let failDecode;
+  h.setAudioContext(class {
+    decodeAudioData() { return new Promise((resolve, reject) => {failDecode = reject;}); }
+    close() {}
+  });
+  h.state.running = true;
+  h.state.recording = true;
+  h.state.voiceTurn = 1;
+  h.state.mediaRecorder = {state: 'inactive', mimeType: 'audio/webm'};
+  h.state.chunks = [new Blob([new Uint8Array(1000)])];
+  const old = h.endTalk(false);
+  await new Promise(setImmediate);
+  assert.equal(typeof failDecode, 'function');
+  h.state.voiceTurn = 2;
+  h.state.mediaEpoch += 1;
+  h.state.recording = true;
+  h.state.ending = false;
+  h.setMode('voice');
+  failDecode(new Error('old recording cannot be decoded'));
+  await old;
+  assert.equal(h.state.recording, true);
+  assert.equal(h.state.mode, 'voice');
+});
 
 test('closing while camera permission is pending stops the late stream', async () => {
   const h = harness();

@@ -572,22 +572,6 @@ def create_app(
                         prev.get("direction", ""),
                         prev.get("speech", ""),
                     )
-                    LIVE_LAST[live_key] = {
-                        "direction": str(result.parsed.get("direction") or ""),
-                        "speech": str(result.parsed.get("speech") or result.parsed.get("action") or ""),
-                    }
-                found = (
-                    bool(result.parsed)
-                    and kind == "task"
-                    and not topic
-                    and object_found(result.parsed, revision.intent)
-                )
-                if found and result.parsed is not None:
-                    result.parsed["task_decision"] = "done"
-                if current and kind == "task" and (task_spoken or revision.main_task):
-                    remembered = apply_revision(previous, revision, sid)
-                    remembered.done = bool(found) if task_spoken or found else bool(previous and previous.done)
-                    memory_store.save(remembered)
                 task_sig = "watch" if kind == "watch" else f"{kind}:{revision.intent}:{revision.target or revision.main_task}"
                 if in_current_generation and turn and result.parsed is not None:
                     _remember_visual(
@@ -611,6 +595,7 @@ def create_app(
                 if conflict and result.parsed is not None:
                     result.parsed["speech"] = CONFLICT_LINE
                     result.parsed["action"] = CONFLICT_LINE
+                    safety = {**safety, "status": "conflict", "approved": False}
                 speak = speak_this_turn(
                     route,
                     turn,
@@ -618,9 +603,23 @@ def create_app(
                     conflict,
                 )
                 if safety.get("approved") is False and result.parsed is not None:
-                    result.parsed.update(speech=UNCONFIRMED, action=UNCONFIRMED, direction="未确定",
+                    fallback = CONFLICT_LINE if conflict else UNCONFIRMED
+                    result.parsed.update(speech=fallback, action=fallback, direction="未确定",
                                          confidence="low", risk_level="high", target_visible=False)
                     result.raw_answer = ""
+                # Commit completion and stabilization only after every safety gate.
+                found = bool(result.parsed) and kind == "task" and not topic and object_found(result.parsed, revision.intent)
+                if found:
+                    result.parsed["task_decision"] = "done"
+                if current and kind == "task" and (task_spoken or revision.main_task):
+                    remembered = apply_revision(previous, revision, sid)
+                    remembered.done = bool(found) if task_spoken or found else bool(previous and previous.done)
+                    memory_store.save(remembered)
+                if current and infer_mode == "live" and kind in {"task", "watch"} and result.parsed:
+                    LIVE_LAST[live_key] = {
+                        "direction": str(result.parsed.get("direction") or ""),
+                        "speech": str(result.parsed.get("speech") or result.parsed.get("action") or ""),
+                    }
                 if spoken and in_current_generation and result.status == "ok" and result.parsed:
                     chat_turns.complete(live_key, result.parsed.get("speech") or "", turn)
                 parsed_out = result.parsed or {}

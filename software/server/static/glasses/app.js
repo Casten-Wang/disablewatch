@@ -1290,9 +1290,11 @@
     try {
       wav = await blobToWav(blob);
     } catch (error) {
+      if (voiceTurn !== state.voiceTurn || mediaEpoch !== state.mediaEpoch) return;
       await reportSpeechFailure("audio_format", "录音格式无法读取，请重试。");
       return;
     }
+    if (voiceTurn !== state.voiceTurn || mediaEpoch !== state.mediaEpoch) return;
     try {
       const text = await transcribeRecording(wav);
       if (voiceTurn !== state.voiceTurn || mediaEpoch !== state.mediaEpoch) return;
