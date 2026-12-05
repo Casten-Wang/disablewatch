@@ -33,6 +33,10 @@ CHAT_RE = re.compile(
     r"你好|谢谢|再见|聊天|吃了吗|在干嘛|辛苦了"
 )
 LIVE_INFO_RE = re.compile(r"天气|气温|下雨|降温|新闻|大事|热点|头条|发生了什么|今天有什么")
+STALE_RE = re.compile(r"现在|最新|刚刚|实时|今天")
+ANSWER_RE = re.compile(r"为什么|什么意思|怎么回事|是什么|怎么办|啥意思|什么原因|什么叫")
+KEEP_TASK_RE = re.compile(r"怎么走|帮我找|带我去|往哪|我要找")
+SHORT_FOLLOW_RE = re.compile(r"^(那|还有|然后|为什么|怎么|明天|后天|那里|那边).{0,12}$")
 DAY_SUMMARY_RE = re.compile(
     r"今天发生了什么|刚才发生了什么|有没有发生什么|发生什么事|"
     r"帮我总结|总结一下|今天怎么样|今天有什么事|刚才有什么事|这一天"
@@ -48,11 +52,40 @@ def is_day_summary(text: str) -> bool:
     return bool(DAY_SUMMARY_RE.search(spoken))
 
 
-def needs_live_info(text: str) -> bool:
-    """天气、新闻这类问题要联网，不能靠模型记忆。"""
+def is_answer_question(text: str) -> bool:
+    """问原因、意思、怎么回事。怎么走和帮我找仍是任务。"""
+    spoken = str(text or "")
+    if KEEP_TASK_RE.search(spoken):
+        return False
+    return bool(ANSWER_RE.search(spoken))
+
+
+def needs_live_info(text: str, history=None) -> bool:
+    """天气、新闻和会过时的事实要联网。讲原因本身不强制查。"""
     if is_day_summary(text):
         return False
-    return bool(LIVE_INFO_RE.search(str(text or "")))
+    spoken = str(text or "")
+    if LIVE_INFO_RE.search(spoken) or STALE_RE.search(spoken):
+        return True
+    if history and SHORT_FOLLOW_RE.match(spoken.strip()):
+        for item in reversed(list(history or [])):
+            if not isinstance(item, dict) or item.get("role") != "user":
+                continue
+            return needs_live_info(str(item.get("text") or ""))
+    return False
+
+
+def live_query(text: str, history=None) -> str:
+    spoken = str(text or "").strip()
+    if not history or not SHORT_FOLLOW_RE.match(spoken):
+        return spoken[:80]
+    for item in reversed(list(history or [])):
+        if isinstance(item, dict) and item.get("role") == "user":
+            previous = str(item.get("text") or "").strip()
+            if previous:
+                return f"{previous} {spoken}"[:80]
+            break
+    return spoken[:80]
 
 
 def understand_speech(text: str, model_text: str = "") -> dict:
@@ -66,6 +99,8 @@ def understand_speech(text: str, model_text: str = "") -> dict:
         return _pack(mapped if mapped in {"ask_past", "stop"} else "", "model", target, summary)
     if mapped:
         return _pack(mapped, "model", target, summary)
+    if is_answer_question(spoken):
+        return _pack("", "rule", "", "")
     ruled = detect_intent(spoken)
     if ruled in TASK_INTENTS:
         return _pack(ruled, "rule", "", "")

@@ -1,7 +1,9 @@
 import unittest
+from unittest.mock import patch
 
 from minicpmo_runner import MiniCPMOAccessibilityRunner
 from services.chat_turns import TURN_TTL_S, ChatTurnStore
+from services.web_search import snippets_from_html
 
 
 class ChatTurnTests(unittest.TestCase):
@@ -28,11 +30,18 @@ class ChatTurnTests(unittest.TestCase):
                 return Reply()
 
         runner.gateway = Gateway()
-        speech = runner.chat_reply(
-            "那明天呢",
-            [{"role": "user", "text": "今天天气怎么样"}, {"role": "assistant", "text": "北京今天多云。"}],
-        )
+        with patch("minicpmo_runner.search_snippets", return_value=["明天仍是多云。"]):
+            speech = runner.chat_reply(
+                "那明天呢",
+                [{"role": "user", "text": "今天天气怎么样"}, {"role": "assistant", "text": "北京今天多云。"}],
+            )
         self.assertEqual(speech, "明天也是多云。")
         self.assertIn("北京今天多云", captured["prompt"])
         self.assertIn("那明天呢", captured["prompt"])
         self.assertIn("接上一句", captured["prompt"])
+        self.assertIn("明天仍是多云", captured["prompt"])
+        self.assertIn("先承认", captured["prompt"])
+
+    def test_snippets_come_from_result_text(self):
+        html = '<a class="result__snippet" href="/x">北京今天多云，没有雨。</a>'
+        self.assertEqual(snippets_from_html(html), ["北京今天多云，没有雨。"])

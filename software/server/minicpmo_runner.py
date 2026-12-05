@@ -20,7 +20,15 @@ from services.detail import detail_speech
 from services.fusion import direction_from_text, is_uncertain_speech
 from services.reference import ROW_LEVELS, choose_reference, clean_anchor, limit_form, place_clause
 from services.task_memory import detect_intent, speech_goal, _product_target
-from services.utterance import needs_live_info
+from services.utterance import live_query, needs_live_info
+from services.web_search import search_snippets
+
+def prior_user_lines(history) -> bool:
+    for item in history or []:
+        if isinstance(item, dict) and item.get("role") == "user" and str(item.get("text") or "").strip():
+            return True
+    return False
+
 
 ALLOWED_DISTANCE_BANDS = {"半臂", "一臂", "一臂内", "较近", "较远", "无法判断"}
 DISTANCE_BAND_HINTS = {
@@ -157,7 +165,7 @@ class MiniCPMOAccessibilityRunner:
             "根据用户这句话判断用意。只输出一行 JSON，不要解释。\n"
             '{"kind":"task|chat","intent":"找东西|指路|看价格|看障碍|问以前|先停下|其他",'
             '"target":"短目标或空","summary":"一句口语"}\n'
-            "task 只用于找东西、指路、看价格、看障碍。问好、闲聊、天气、新闻、今天发生的事是 chat。\n"
+            "task 只用于找东西、指路、看价格、看障碍。问好、解释、为什么、什么意思、天气、新闻、今天发生的事是 chat。\n"
             "指路是问往哪边走、出入口或收银台在哪一侧，不是过马路。\n"
             f"用户说：{spoken[:80]}"
         )
@@ -176,9 +184,12 @@ class MiniCPMOAccessibilityRunner:
                 self.load()
             except Exception:
                 return "我在听。你要找东西，或者问往哪边走，直接说就行。"
-        live = needs_live_info(spoken)
+        live = needs_live_info(spoken, history)
+        snippets: List[str] = []
         if live and not self._search_ready():
-            return "我没查到最新的消息。你要找东西或问路，直接说就行。"
+            snippets = search_snippets(live_query(spoken, history))
+            if not snippets and not prior_user_lines(history):
+                return "我没查到最新的消息。你要找东西或问路，直接说就行。"
         prior = []
         for item in history or []:
             if not isinstance(item, dict):
@@ -191,18 +202,25 @@ class MiniCPMOAccessibilityRunner:
         prior_block = ""
         if prior:
             prior_block = "刚才的对话，只用来接上一句，不要复述：\n" + "\n".join(prior[-10:]) + "\n"
+        evidence = ""
+        if snippets:
+            evidence = "这次查到的话，只能根据这些说，不要另编：\n" + "\n".join(
+                f"- {line}" for line in snippets
+            ) + "\n"
+        elif live:
+            evidence = "这次没有查到新的结果。不要编天气、新闻或刚发生的事。可以接着上一句说没查到。\n"
         prompt = (
-            "你是视障使用者身边的人，正在跟他聊天。不要像播报，也不要像填表。\n"
+            "你是视障使用者身边的人，正在答疑。不要像播报，也不要像填表。\n"
             f"今天是 {date.today().isoformat()}。\n"
-            "天气和新闻只根据联网结果回答。这24小时自己的记要不在这里，去手机记要里问。\n"
-            "最多两句短话，像接话。用户没说城市时只说一个地方。\n"
-            "顺着上一句答，不要把刚才的话再说一遍，也不要每句用同一个开头。\n"
-            "不要念网址，不要说正在找，不要说米、厘米、毫米或步数，不要说看起来已接近，不要建议过马路。\n"
+            "问原因、什么意思、怎么回事，用两句口语答，一句只讲一个原因，讲完就停。\n"
+            "天气、新闻、现在、今天、最新，只根据查到的话回答。这24小时自己的记要不在这里。\n"
+            "顺着上一句答。用户纠正你时，先承认，再改这一点，不要重新开场。\n"
+            "不要念网址，不要编画面，不要说正在找，不要说米、厘米、毫米或步数，不要建议过马路。\n"
             "查不到就说没查到，不要编。\n"
-            f"{prior_block}用户说：{spoken[:80]}"
+            f"{evidence}{prior_block}用户说：{spoken[:80]}"
         )
         try:
-            reply = self.gateway.complete_chat(prompt, web_search=live, timeout=20)
+            reply = self.gateway.complete_chat(prompt, web_search=live and self._search_ready(), timeout=20)
         except Exception:
             if live:
                 return "我没查到最新的消息。你要找东西或问路，直接说就行。"
@@ -215,10 +233,14 @@ class MiniCPMOAccessibilityRunner:
         return "我在听。你要找东西，或者问往哪边走，直接说就行。"
 
     def _search_ready(self) -> bool:
-        if self.gateway is None:
+        profile_of = getattr(self.gateway, "_text_profile", None)
+        if profile_of is None:
             return False
-        profile = self.gateway._text_profile()
-        return "mimo" in profile.model.lower()
+        try:
+            profile = profile_of()
+        except Exception:
+            return False
+        return "mimo" in str(getattr(profile, "model", "") or "").lower()
 
     def reply_from_notes(self, question: str, memories: List[str]) -> str:
         """只根据检索到的记要回答。没有记要就不编。"""

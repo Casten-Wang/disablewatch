@@ -48,6 +48,15 @@ class UtteranceUnderstandingTests(unittest.TestCase):
         self.assertEqual(news["kind"], "chat")
         self.assertEqual(news["intent"], "")
 
+    def test_why_questions_stay_in_chat(self):
+        why = understand_speech("为什么")
+        self.assertEqual(why["kind"], "chat")
+        meaning = understand_speech("这是什么意思")
+        self.assertEqual(meaning["kind"], "chat")
+        way = understand_speech("怎么走")
+        self.assertEqual(way["kind"], "task")
+        self.assertEqual(way["intent"], "guide_way")
+
     def test_tof_reading_becomes_a_coarse_band(self):
         self.assertEqual(band_from_tof_mm(300), "半臂")
         self.assertEqual(band_from_tof_mm(500), "一臂")

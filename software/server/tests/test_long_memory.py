@@ -66,6 +66,13 @@ class LongMemoryUnitTests(unittest.TestCase):
         self.assertFalse(needs_live_info("今天发生了什么"))
         self.assertFalse(is_day_summary("今天有什么大事发生"))
         self.assertTrue(needs_live_info("今天有什么大事发生"))
+        self.assertFalse(needs_live_info("为什么天是蓝的"))
+        self.assertTrue(
+            needs_live_info(
+                "那明天呢",
+                [{"role": "user", "text": "今天天气怎么样"}, {"role": "assistant", "text": "多云。"}],
+            )
+        )
 
     def test_notes_older_than_a_day_are_dropped(self):
         book = HighlightBook()
