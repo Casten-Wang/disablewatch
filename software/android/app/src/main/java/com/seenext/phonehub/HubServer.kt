@@ -9,6 +9,8 @@ import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.nio.charset.StandardCharsets
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.concurrent.thread
@@ -23,6 +25,7 @@ class HubServer(
     private val running = AtomicBoolean(false)
     private val lock = Any()
     private var server: ServerSocket? = null
+    private var connPool: ExecutorService? = null
     private var latest: ByteArray? = null
     private var latestAt = 0L
     private var frameVersion = 0L
@@ -57,6 +60,8 @@ class HubServer(
             throw error
         }
         server = socket
+        val pool = Executors.newFixedThreadPool(16)
+        connPool = pool
         thread(name = "phone-hub") {
             try {
                 onStatus("正在等画面。手机打开 ${PhoneAddress.glassesPage()} 说话和听。")
@@ -66,14 +71,21 @@ class HubServer(
                     } catch (_: Exception) {
                         break
                     }
-                    thread(name = "hub-conn") {
-                        try {
-                            handle(client)
-                        } catch (_: Exception) {
+                    try {
+                        pool.execute {
                             try {
-                                client.close()
+                                handle(client)
                             } catch (_: Exception) {
+                                try {
+                                    client.close()
+                                } catch (_: Exception) {
+                                }
                             }
+                        }
+                    } catch (_: Exception) {
+                        try {
+                            client.close()
+                        } catch (_: Exception) {
                         }
                     }
                 }
@@ -85,6 +97,8 @@ class HubServer(
 
     fun stop() {
         running.set(false)
+        connPool?.shutdownNow()
+        connPool = null
         try {
             server?.close()
         } catch (_: Exception) {
@@ -102,9 +116,10 @@ class HubServer(
             val method = request.getOrElse(0) { "" }
             val path = request.getOrElse(1) { "/" }.substringBefore("?")
             val headers = parseHeaders(lines.drop(1))
-            val host = headers["host"]
-            val localBrowser = client.inetAddress.isLoopbackAddress &&
-                (host == "localhost:$PORT" || host == "127.0.0.1:$PORT" || host == "[::1]:$PORT")
+            val host = headers["host"].orEmpty()
+            val addr = client.inetAddress
+            val localBrowser = (addr.isLoopbackAddress || addr.isSiteLocalAddress) &&
+                (host.endsWith(":$PORT") || host == "localhost:$PORT" || host == "127.0.0.1:$PORT" || host == "[::1]:$PORT")
             val browserWrite = localBrowser && headers["x-seenext-web"] == "1"
             val length = headers["content-length"]?.toIntOrNull() ?: 0
             val response = when {
@@ -329,7 +344,9 @@ class HubServer(
                 }
             }
             val next = follow
-            if (next != null) infer(next.first, next.second, next.third)
+            if (next != null) {
+                thread(name = "hub-infer-follow") { infer(next.first, next.second, next.third) }
+            }
         }
     }
 

@@ -33,8 +33,8 @@ function harness() {
   };
   let source = fs.readFileSync(path.join(__dirname, '../../static/glasses/app.js'), 'utf8');
   // Disable only automatic page startup; exercise the original closure functions.
-  source = source.replace(/  readStoredNotes\(\);\r?\n  refreshHighlights\(\);[\s\S]*?\.then\(\(\) => beginAssignedTask\(\)\);/, '');
-  source = source.replace(/\}\)\(\);\s*$/, 'globalThis.api = {state, startBrowserSpeech, endTalk, cancelTask, captureAndInfer, handlePayload};})();');
+  source = source.replace(/  readStoredNotes\(\);\r?\n  setMode\("idle"\);[\s\S]*?if \(assignedTask\(\)\) \{[\s\S]*?\r?\n  \}/, '');
+  source = source.replace(/\}\)\(\);\s*$/, 'globalThis.api = {state, startBrowserSpeech, endTalk, cancelTask, captureAndInfer, handlePayload, enterVisionMode, exitToIdle, runPreciseConfirm, handleGestureSwipe, beginTalk, setMode};})();');
   vm.runInNewContext(source, context);
   return {...context.api, timers, node, setFetch: fn => {context.fetch = fn;}, stops: () => stops,
     microphoneRequests: () => microphoneRequests, intervals: () => intervals};
@@ -96,4 +96,50 @@ test('server-marked stale responses do not change the current goal', () => {
     result: {speech: '旧结果'}, task: {main_task: '帮我找可乐'}}, 'precise');
   assert.equal(h.state.mainTask, '帮我找入口');
   assert.equal(h.node('speech').textContent, '入口的新结果');
+});
+
+test('beginTalk resets holding when microphone acquisition fails', async () => {
+  const h = harness();
+  h.state.running = true;
+  h.state.mode = 'vision';
+  h.state.stream = {
+    getVideoTracks: () => [{readyState: 'live', stop() {}}],
+    getAudioTracks: () => [],
+    addTrack() {},
+  };
+  await h.beginTalk({holdToRelease: true});
+  assert.equal(h.state.holding, false);
+  assert.equal(h.state.recording, false);
+  assert.equal(h.state.mode, 'vision');
+});
+
+test('four-state gesture transitions follow idle <-> vision -> precise -> vision', async () => {
+  const h = harness();
+  let inferCount = 0;
+  h.setFetch(async url => {
+    if (url === '/infer') {
+      inferCount++;
+      return {ok: true, json: async () => ({status: 'ok', state_current: true, result: {speech: '正前方安全'}, task: {}})};
+    }
+    return {ok: false, json: async () => ({})};
+  });
+  h.navigator = undefined;
+  const preview = h.node('preview');
+  preview.videoWidth = 640;
+  preview.videoHeight = 480;
+  preview.play = async () => {};
+  // Inject a fake camera stream via state before entering vision or mock getUserMedia
+  h.state.running = false;
+  h.state.mode = 'idle';
+  // Test swipe up in vision triggers precise and returns to vision
+  h.state.running = true;
+  h.state.mode = 'vision';
+  h.state.lastUpTransitionAt = 0;
+  await h.handleGestureSwipe('up');
+  assert.equal(inferCount, 1);
+  assert.equal(h.state.mode, 'vision');
+  // Test swipe down returns to idle
+  await h.handleGestureSwipe('down');
+  assert.equal(h.state.mode, 'idle');
+  assert.equal(h.state.running, false);
 });

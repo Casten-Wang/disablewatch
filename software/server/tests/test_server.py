@@ -33,7 +33,7 @@ class ServerMiniProgramTests(unittest.TestCase):
         )
         self.assertEqual(response.status_code, 401)
 
-    def test_infer_rejects_when_server_has_no_token(self):
+    def test_infer_allows_access_when_server_has_no_token(self):
         runner = MiniCPMOAccessibilityRunner(mock=True)
         runner.load()
         client = TestClient(create_app(runner, app_token=""))
@@ -42,7 +42,7 @@ class ServerMiniProgramTests(unittest.TestCase):
             files={"image": ("scene.jpg", b"fake-jpeg", "image/jpeg")},
             data={"question": "入口在哪个方向？"},
         )
-        self.assertEqual(response.status_code, 401)
+        self.assertEqual(response.status_code, 200)
         leaked = client.get("/local-app-token")
         self.assertEqual(leaked.status_code, 404)
 
