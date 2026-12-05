@@ -2,8 +2,8 @@
   const LIVE_MS = 2500;
   const SPEAK_GAP_MS = 4000;
   const DEFAULT_QUESTION = "请判断当前是否安全，并告诉我目标在哪个方向。";
-  const SAFETY =
-    "朝前看，我说哪边、近不近。手杖照拿，过马路别靠我。";
+  const SAFETY = "朝前看，我说哪边、近不近。";
+  const SILENCE_MS = 200;
 
   const els = {
     header: document.getElementById("header"),
@@ -49,6 +49,9 @@
     chunks: [],
     pressAt: 0,
     tapToTalk: false,
+    silence: null,
+    listenTimer: null,
+    audioCtx: null,
   };
 
   dropUnchosenRemoteApi();
@@ -64,7 +67,6 @@
   bindHold(els.talkBtn, beginTalk, endTalk);
   if (els.header) bindLongPress(els.header, () => openSettings(false));
   document.addEventListener("keydown", onKeyDown);
-  document.addEventListener("keyup", onKeyUp);
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) {
       stopLiveTimer();
@@ -216,9 +218,14 @@
   }
 
   function pageToken() {
-    const saved = (localStorage.getItem("glassesToken") || "").trim();
-    if (saved) return saved;
-    return String(window.__GLASSES_LOCAL_TOKEN || "").trim();
+    const injected = String(window.__GLASSES_LOCAL_TOKEN || "").trim();
+    if (injected) return injected;
+    return (localStorage.getItem("glassesToken") || "").trim();
+  }
+
+  function showHeard(text) {
+    const heard = document.getElementById("heard");
+    if (heard) heard.textContent = text ? `听到：${text}` : "";
   }
 
   function headers(extra) {
@@ -376,7 +383,7 @@
     state.running = true;
     setStatus("正在看", SAFETY);
     els.meta.textContent = "可以说要找什么";
-    await speak("开始看前方。手杖照拿着。可以说要找什么。");
+    await speak("开始看前方。可以说要找什么。");
     startLiveTimer(false);
   }
 
@@ -499,12 +506,8 @@
     if (payload.sensors && typeof payload.sensors.camera === "boolean") {
       state.sensors = payload.sensors;
     }
-    const understanding = payload.understanding || {};
-    const heard = document.getElementById("heard");
-    if (heard) {
-      const line = understanding.summary || (understanding.label ? `听成：${understanding.label}` : "");
-      heard.textContent = line;
-    }
+    const said = String(task.spoken_text || "").trim();
+    if (said) showHeard(said);
     const speech = wrapTaskSpeech(
       task.decision,
       mainTask,
@@ -542,43 +545,25 @@
     }
   }
 
+  function ensureAudioContext() {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return null;
+    if (!state.audioCtx) state.audioCtx = new AudioCtx();
+    if (state.audioCtx.state === "suspended") state.audioCtx.resume();
+    return state.audioCtx;
+  }
+
   function bindHold(button, onStart, onEnd) {
-    let pointerId = null;
-    let downAt = 0;
-
-    const release = (event) => {
-      if (pointerId == null) return;
-      if (event && event.pointerId != null && event.pointerId !== pointerId) return;
-      const heldMs = Date.now() - downAt;
-      pointerId = null;
-      if (event && event.type === "pointerup" && heldMs < 500) {
-        state.tapToTalk = true;
-        showListening();
-        return;
-      }
-      onEnd(Boolean(event && event.type === "pointercancel"));
-    };
-
     button.addEventListener("pointerdown", (event) => {
       if (event.button !== 0) return;
       event.preventDefault();
-      if (state.recording || state.holding) {
-        pointerId = null;
-        onEnd(false);
-        return;
-      }
-      pointerId = event.pointerId;
-      downAt = Date.now();
-      try {
-        button.setPointerCapture(event.pointerId);
-      } catch (error) {
-        /* 捕获失败时，仍由 window 上的松开事件结束。 */
-      }
+      if (state.recording || state.holding) return;
+      ensureAudioContext();
       onStart();
     });
-    window.addEventListener("pointerup", release);
-    window.addEventListener("pointercancel", release);
-    window.addEventListener("blur", () => release(null));
+    window.addEventListener("blur", () => {
+      if (state.recording) onEnd(false);
+    });
   }
 
   function releaseTalkButton() {
@@ -590,8 +575,8 @@
   function showListening() {
     if (!state.recording) return;
     els.talkBtn.classList.add("recording");
-    els.talkBtn.textContent = state.tapToTalk ? "再点一下结束" : "松开结束";
-    if (state.tapToTalk) setStatus("正在听你说话", "说完再点一下结束。");
+    els.talkBtn.textContent = "正在听";
+    setStatus("正在听你说话", "说完停一下，我来听。");
   }
 
   function bindLongPress(node, onLong) {
@@ -611,10 +596,8 @@
     if (event.repeat) return;
     if (event.code === "Space") {
       event.preventDefault();
-      if (state.recording || state.holding) {
-        endTalk(false);
-        return;
-      }
+      if (state.recording || state.holding) return;
+      ensureAudioContext();
       state.pressAt = Date.now();
       beginTalk();
     } else if (event.code === "Enter") {
@@ -622,16 +605,6 @@
     } else if (event.code === "Escape") {
       stopAssist();
     }
-  }
-
-  function onKeyUp(event) {
-    if (event.code !== "Space" || state.tapToTalk) return;
-    if (Date.now() - state.pressAt < 500) {
-      state.tapToTalk = true;
-      showListening();
-      return;
-    }
-    endTalk(false);
   }
 
   function setMicLine(text, connected) {
@@ -746,6 +719,12 @@
       };
       state.mediaRecorder.start();
       setMicLine("正在收音", true);
+      startBrowserSpeech();
+      startSilenceWatch(recordStream);
+      if (state.listenTimer) clearTimeout(state.listenTimer);
+      state.listenTimer = setTimeout(() => {
+        if (state.recording && !state.ending) endTalk(false);
+      }, 20000);
     } catch (error) {
       state.recording = false;
       releaseTalkButton();
@@ -799,6 +778,61 @@
     return new Blob([buffer], { type: "audio/wav" });
   }
 
+  function startSilenceWatch(stream) {
+    stopSilenceWatch();
+    const ctx = state.audioCtx;
+    if (!ctx || !stream) return;
+    let source;
+    try {
+      source = ctx.createMediaStreamSource(stream);
+    } catch (error) {
+      return;
+    }
+    const analyser = ctx.createAnalyser();
+    analyser.fftSize = 1024;
+    source.connect(analyser);
+    const data = new Float32Array(analyser.fftSize);
+    const watch = { source, heard: false, voiceSince: 0, quietSince: 0, timer: 0 };
+    state.silence = watch;
+    const tick = () => {
+      if (!state.recording || state.ending || state.silence !== watch) return;
+      analyser.getFloatTimeDomainData(data);
+      let sum = 0;
+      for (let i = 0; i < data.length; i += 1) sum += data[i] * data[i];
+      const rms = Math.sqrt(sum / data.length);
+      const now = Date.now();
+      if (rms >= 0.02) {
+        if (!watch.voiceSince) watch.voiceSince = now;
+        if (now - watch.voiceSince >= 80) watch.heard = true;
+        watch.quietSince = 0;
+      } else {
+        watch.voiceSince = 0;
+        if (watch.heard) {
+          if (!watch.quietSince) watch.quietSince = now;
+          else if (now - watch.quietSince >= SILENCE_MS) {
+            endTalk(false);
+            return;
+          }
+        }
+      }
+      watch.timer = requestAnimationFrame(tick);
+    };
+    if (ctx.state === "suspended") ctx.resume();
+    watch.timer = requestAnimationFrame(tick);
+  }
+
+  function stopSilenceWatch() {
+    const watch = state.silence;
+    if (!watch) return;
+    state.silence = null;
+    if (watch.timer) cancelAnimationFrame(watch.timer);
+    try {
+      watch.source.disconnect();
+    } catch (error) {
+      /* 音量监视已经拆掉。 */
+    }
+  }
+
   function startBrowserSpeech() {
     const Rec = window.SpeechRecognition || window.webkitSpeechRecognition;
     if (!Rec) return false;
@@ -806,95 +840,100 @@
     rec.lang = "zh-CN";
     rec.continuous = true;
     rec.interimResults = true;
-    rec._started = false;
     rec._stopRequested = false;
     rec._text = "";
-    rec.onstart = () => {
-      rec._started = true;
-      if (!rec._stopRequested) return;
-      try {
-        rec.stop();
-      } catch (error) {
-        finishTalk(rec._silent ? null : rec._text);
-        return;
-      }
-      watchRecognitionEnd(rec);
-    };
     rec.onresult = (event) => {
       rec._text = Array.from(event.results)
         .map((item) => item[0].transcript)
         .join("")
         .trim();
-    };
-    rec.onerror = (event) => {
-      if (!state.recording) return;
-      const code = event && event.error;
-      if (state.tapToTalk && !rec._stopRequested && code !== "not-allowed" && code !== "service-not-allowed") return;
-      finishTalk(rec._silent ? null : rec._text);
+      if (rec._text) showHeard(rec._text);
     };
     rec.onend = () => {
-      if (!state.recording) return;
-      if (state.tapToTalk && !rec._stopRequested && Date.now() - state.pressAt < 60000) {
-        setTimeout(() => {
-          if (!state.recording || rec._stopRequested || state.browserRec !== rec) return;
-          try {
-            rec.start();
-          } catch (error) {
-            /* 这一轮没接上，等用户再点一下结束。 */
-          }
-        }, 250);
-        return;
-      }
-      finishTalk(rec._silent ? null : rec._text);
+      if (!state.recording || rec._stopRequested || state.browserRec !== rec) return;
+      setTimeout(() => {
+        if (!state.recording || rec._stopRequested || state.browserRec !== rec) return;
+        try {
+          rec.start();
+        } catch (error) {
+          /* 这一段没接上，停顿检测仍会结束这一轮。 */
+        }
+      }, 200);
     };
     state.browserRec = rec;
-    rec.start();
+    try {
+      rec.start();
+    } catch (error) {
+      state.browserRec = null;
+      return false;
+    }
     return true;
   }
 
-  async function endTalk(silent) {
-    const tapped = state.tapToTalk;
-    state.holding = false;
-    state.holdToken = null;
-    releaseTalkButton();
-    if (!state.recording || state.ending) return;
-    state.ending = true;
-    setStatus("正在识别", tapped ? "正在识别刚才的话。" : "松开了，正在识别刚才的话。");
-    if (state.browserRec) {
-      const rec = state.browserRec;
-      rec._silent = silent;
-      rec._stopRequested = true;
-      if (rec._started) {
-        try {
-          rec.stop();
-        } catch (error) {
-          finishTalk(silent ? null : "");
-          return;
-        }
+  function stopBrowserSpeech() {
+    const rec = state.browserRec;
+    if (!rec) return Promise.resolve("");
+    rec._stopRequested = true;
+    return new Promise((resolve) => {
+      let settled = false;
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        resolve(String(rec._text || "").trim());
+      };
+      rec.onend = finish;
+      try {
+        rec.stop();
+      } catch (error) {
+        finish();
       }
-      watchRecognitionEnd(rec);
-      return;
-    }
-    const held = Date.now() - state.pressAt;
+      setTimeout(finish, 800);
+    });
+  }
+
+  async function takeRecording() {
     const recorder = state.mediaRecorder;
     state.mediaRecorder = null;
-    if (!recorder) {
-      finishTalk("");
-      return;
+    if (!recorder) return null;
+    if (recorder.state === "inactive") {
+      return state.chunks.length ? new Blob(state.chunks, { type: recorder.mimeType || "audio/webm" }) : null;
     }
-    if (silent || held < 400) {
+    return new Promise((resolve) => {
+      recorder.onstop = () => resolve(new Blob(state.chunks, { type: recorder.mimeType || "audio/webm" }));
       try {
         recorder.stop();
       } catch (error) {
-        /* ignore */
+        resolve(null);
       }
-      finishTalk(silent ? null : "");
+    });
+  }
+
+  async function endTalk(silent) {
+    state.holding = false;
+    state.holdToken = null;
+    stopSilenceWatch();
+    if (state.listenTimer) {
+      clearTimeout(state.listenTimer);
+      state.listenTimer = null;
+    }
+    releaseTalkButton();
+    if (!state.recording || state.ending) return;
+    state.ending = true;
+    setStatus("正在识别", "正在识别刚才的话。");
+    const browserText = silent ? "" : await stopBrowserSpeech();
+    const blob = await takeRecording();
+    if (silent) {
+      finishTalk(null);
       return;
     }
-    const blob = await new Promise((resolve) => {
-      recorder.onstop = () => resolve(new Blob(state.chunks, { type: recorder.mimeType || "audio/webm" }));
-      recorder.stop();
-    });
+    if (browserText) {
+      finishTalk(browserText);
+      return;
+    }
+    if (!blob || blob.size < 800) {
+      finishTalk("");
+      return;
+    }
     let wav;
     try {
       wav = await blobToWav(blob);
@@ -919,26 +958,17 @@
     }
   }
 
-  function watchRecognitionEnd(rec) {
-    if (state.stopTimer) clearTimeout(state.stopTimer);
-    state.stopTimer = setTimeout(() => {
-      state.stopTimer = null;
-      if (!state.recording || state.browserRec !== rec) return;
-      try {
-        rec.abort();
-      } catch (error) {
-        /* 识别已经结束 */
-      }
-      finishTalk(rec._silent ? null : "");
-    }, 2500);
-  }
-
   async function finishTalk(text) {
     if (!state.recording && !state.ending) return;
     state.ending = false;
     state.recording = false;
     state.holding = false;
     state.browserRec = null;
+    stopSilenceWatch();
+    if (state.listenTimer) {
+      clearTimeout(state.listenTimer);
+      state.listenTimer = null;
+    }
     if (state.stopTimer) {
       clearTimeout(state.stopTimer);
       state.stopTimer = null;
@@ -956,6 +986,7 @@
         startLiveTimer(true);
         return;
       }
+      showHeard(text);
       setStatus(`听到：${text}`, `听到：${text}，正在帮你找`);
       await captureAndInfer("precise", text);
       state.holdLiveSpeech = Date.now() + 4000;
