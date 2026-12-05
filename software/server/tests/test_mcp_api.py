@@ -20,7 +20,7 @@ class MCPTests(unittest.TestCase):
         self.runner.api_key = PROVIDER
         self.store = TaskMemoryStore()
         with patch.dict('os.environ', {'MCP_CLIENT_TOKENS': json.dumps({'alice': ALICE, 'bob': BOB})}):
-            app = create_app(self.runner, app_token=OWNER, task_store=self.store, max_upload_bytes=16)
+            app = create_app(self.runner, task_store=self.store, max_upload_bytes=16)
         self.client = TestClient(app, base_url='http://localhost')
         self.client.__enter__()
         self.addCleanup(self.client.__exit__, None, None, None)
@@ -102,7 +102,7 @@ class MCPTests(unittest.TestCase):
 class MCPConfigurationTests(unittest.TestCase):
     def test_unconfigured_endpoint_fails_closed(self):
         with patch.dict('os.environ', {'MCP_CLIENT_TOKENS': '{}'}):
-            client = TestClient(create_app(MiniCPMOAccessibilityRunner(mock=True), app_token='test'))
+            client = TestClient(create_app(MiniCPMOAccessibilityRunner(mock=True)))
         self.assertEqual(client.post('/mcp', json={}).status_code, 503)
 
     def test_provider_key_cannot_be_configured_as_client_token(self):
@@ -110,10 +110,10 @@ class MCPConfigurationTests(unittest.TestCase):
         runner.api_key = PROVIDER
         with patch.dict('os.environ', {'MCP_CLIENT_TOKENS': json.dumps({'alice': PROVIDER})}):
             with self.assertRaises(ValueError):
-                create_app(runner, app_token=OWNER)
+                create_app(runner)
 
 
     def test_duplicate_caller_tokens_are_rejected(self):
         with patch.dict('os.environ', {'MCP_CLIENT_TOKENS': json.dumps({'alice': ALICE, 'bob': ALICE})}):
             with self.assertRaises(ValueError):
-                create_app(MiniCPMOAccessibilityRunner(mock=True), app_token=OWNER)
+                create_app(MiniCPMOAccessibilityRunner(mock=True))

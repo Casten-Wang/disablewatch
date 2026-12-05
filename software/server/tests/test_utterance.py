@@ -98,7 +98,7 @@ class UtteranceInferTests(unittest.TestCase):
         runner.classify_utterance = lambda text: (
             '{"intent":"指路","target":"出口","summary":"你是想离开这里"}'
         )
-        client = TestClient(create_app(runner, app_token="secret", task_store=TaskMemoryStore()))
+        client = TestClient(create_app(runner, task_store=TaskMemoryStore()))
         response = client.post(
             "/infer",
             files={"image": ("scene.jpg", b"fake-jpeg", "image/jpeg")},
@@ -121,7 +121,7 @@ class UtteranceInferTests(unittest.TestCase):
     def test_small_talk_skips_the_camera_model(self):
         runner = MiniCPMOAccessibilityRunner(mock=True)
         runner.load()
-        client = TestClient(create_app(runner, app_token="secret", task_store=TaskMemoryStore()))
+        client = TestClient(create_app(runner, task_store=TaskMemoryStore()))
         response = client.post(
             "/infer",
             files={"image": ("scene.jpg", b"fake-jpeg", "image/jpeg")},
@@ -141,7 +141,7 @@ class UtteranceInferTests(unittest.TestCase):
         runner = MiniCPMOAccessibilityRunner(mock=True)
         runner.load()
         store = TaskMemoryStore()
-        client = TestClient(create_app(runner, app_token="secret", task_store=store))
+        client = TestClient(create_app(runner, task_store=store))
         headers = {"X-App-Token": "secret"}
         started = client.post(
             "/infer",
@@ -169,7 +169,7 @@ class UtteranceInferTests(unittest.TestCase):
     def test_weather_note_is_spoken(self):
         runner = MiniCPMOAccessibilityRunner(mock=True)
         runner.load()
-        client = TestClient(create_app(runner, app_token="secret", task_store=TaskMemoryStore()))
+        client = TestClient(create_app(runner, task_store=TaskMemoryStore()))
         response = client.post(
             "/infer",
             files={"image": ("scene.jpg", b"fake-jpeg", "image/jpeg")},
@@ -190,7 +190,7 @@ class UtteranceInferTests(unittest.TestCase):
     def test_task_uses_tof_millimetres_as_a_band(self):
         runner = MiniCPMOAccessibilityRunner(mock=True)
         runner.load()
-        client = TestClient(create_app(runner, app_token="secret", task_store=TaskMemoryStore()))
+        client = TestClient(create_app(runner, task_store=TaskMemoryStore()))
         response = client.post(
             "/infer",
             files={"image": ("scene.jpg", b"fake-jpeg", "image/jpeg")},
@@ -219,7 +219,7 @@ class UtteranceInferTests(unittest.TestCase):
     def test_explanations_reach_chat_through_the_infer_endpoint(self):
         runner = MiniCPMOAccessibilityRunner(mock=True)
         runner.load()
-        client = TestClient(create_app(runner, app_token="explain", task_store=TaskMemoryStore()))
+        client = TestClient(create_app(runner, task_store=TaskMemoryStore()))
         for text in ("为什么天是蓝的", "这是什么意思", "为什么价格上涨"):
             with self.subTest(text=text):
                 response = client.post("/infer",

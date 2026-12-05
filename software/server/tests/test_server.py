@@ -16,7 +16,7 @@ class ServerMiniProgramTests(unittest.TestCase):
     def setUp(self):
         runner = MiniCPMOAccessibilityRunner(mock=True)
         runner.load()
-        self.client = TestClient(create_app(runner, app_token="secret"))
+        self.client = TestClient(create_app(runner))
 
     def test_health_does_not_require_token(self):
         response = self.client.get("/health")
@@ -25,24 +25,24 @@ class ServerMiniProgramTests(unittest.TestCase):
         self.assertEqual(body["status"], "ok")
         self.assertTrue(body["glasses_ui"])
 
-    def test_infer_rejects_missing_token(self):
+    def test_infer_accepts_without_a_password(self):
         response = self.client.post(
             "/infer",
             files={"image": ("scene.jpg", b"fake-jpeg", "image/jpeg")},
             data={"question": "入口在哪个方向？"},
         )
-        self.assertEqual(response.status_code, 401)
+        self.assertEqual(response.status_code, 200)
 
-    def test_infer_rejects_when_server_has_no_token(self):
+    def test_infer_accepts_when_server_has_no_password(self):
         runner = MiniCPMOAccessibilityRunner(mock=True)
         runner.load()
-        client = TestClient(create_app(runner, app_token=""))
+        client = TestClient(create_app(runner))
         response = client.post(
             "/infer",
             files={"image": ("scene.jpg", b"fake-jpeg", "image/jpeg")},
             data={"question": "入口在哪个方向？"},
         )
-        self.assertEqual(response.status_code, 401)
+        self.assertEqual(response.status_code, 200)
         leaked = client.get("/local-app-token")
         self.assertEqual(leaked.status_code, 404)
 
@@ -109,7 +109,7 @@ class ServerMiniProgramTests(unittest.TestCase):
     def test_infer_rejects_oversize_image(self):
         runner = MiniCPMOAccessibilityRunner(mock=True)
         runner.load()
-        client = TestClient(create_app(runner, app_token="secret", max_upload_bytes=8))
+        client = TestClient(create_app(runner, max_upload_bytes=8))
         response = client.post(
             "/infer",
             files={"image": ("scene.jpg", b"1234567890", "image/jpeg")},
@@ -127,7 +127,7 @@ class ServerMiniProgramTests(unittest.TestCase):
 
     def test_nonascii_token_is_rejected_without_server_error(self):
         response = self.client.get("/models", headers=[(b"X-App-Token", b"\xff")])
-        self.assertEqual(response.status_code, 401)
+        self.assertEqual(response.status_code, 200)
 
     def test_invalid_utf8_json_is_a_client_error(self):
         response = self.client.post("/journal/remember", content=b'{"text":"\xff"}',

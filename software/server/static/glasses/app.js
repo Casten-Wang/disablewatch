@@ -19,7 +19,6 @@
     preciseBtn: document.getElementById("precise-btn"),
     stopBtn: document.getElementById("stop-btn"),
     apiInput: null,
-    tokenInput: document.getElementById("token-input"),
     saveSettings: document.getElementById("save-settings"),
     closeSettings: document.getElementById("close-settings"),
   };
@@ -59,8 +58,6 @@
   dropUnchosenRemoteApi();
 
   if (els.startBtn) els.startBtn.addEventListener("click", startAssist);
-  const openSettingsBtn = document.getElementById("open-settings");
-  if (openSettingsBtn) openSettingsBtn.addEventListener("click", () => openSettings(false));
   if (els.gateSettings) els.gateSettings.addEventListener("click", () => openSettings(true));
   if (els.saveSettings) els.saveSettings.addEventListener("click", saveSettings);
   if (els.closeSettings) els.closeSettings.addEventListener("click", () => closeSettings(false));
@@ -69,7 +66,6 @@
   const cancelTaskBtn = document.getElementById("cancel-task");
   if (cancelTaskBtn) cancelTaskBtn.addEventListener("click", cancelTask);
   bindHold(els.talkBtn, beginTalk, endTalk);
-  if (els.header) bindLongPress(els.header, () => openSettings(false));
   document.addEventListener("keydown", onKeyDown);
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) {
@@ -100,7 +96,6 @@
     const chosen = localStorage.getItem("glassesApiChosen") === "1";
     return {
       apiBaseUrl: chosen ? storedApi() : "",
-      appToken: localStorage.getItem("glassesToken") || "",
     };
   }
 
@@ -223,21 +218,13 @@
     return path.charAt(0) === "/" ? path : `/${path}`;
   }
 
-  function pageToken() {
-    return (localStorage.getItem("glassesToken") || "").trim();
-  }
-
   function showHeard(text) {
     const heard = document.getElementById("heard");
     if (heard) heard.textContent = text ? `听到：${text}` : "";
   }
 
   function headers(extra) {
-    const token = pageToken();
     const next = extra ? Object.assign({}, extra) : {};
-    if (token) {
-      next["X-App-Token"] = token;
-    }
     next["X-Memory-Key"] = memoryKey();
     return next;
   }
@@ -1039,11 +1026,6 @@
       body.append("audio", wav, "speech.wav");
       const res = await fetch(apiUrl("/asr"), { method: "POST", headers: headers(), body });
       const payload = await res.json().catch(() => ({}));
-      if (res.status === 401) {
-        setStatus("口令不对", "请在设置里填写使用密码。");
-        finishTalk(null);
-        return;
-      }
       if (!res.ok) throw new Error(payload.detail || "没听清");
       finishTalk(String(payload.text || "").trim());
     } catch (error) {
@@ -1090,8 +1072,8 @@
   }
 
   function openSettings(fromGate) {
+    if (!els.settings) return;
     if (els.apiInput) els.apiInput.value = "";
-    els.tokenInput.value = pageToken();
     els.settings.dataset.fromGate = fromGate ? "1" : "0";
     els.settings.classList.remove("hidden");
     els.tokenInput.focus();
@@ -1105,7 +1087,7 @@
   function saveSettings() {
     localStorage.removeItem("glassesApi");
     localStorage.setItem("glassesApiChosen", "0");
-    localStorage.setItem("glassesToken", els.tokenInput.value.trim());
+    localStorage.removeItem("glassesToken");
     closeSettings(true);
   }
 
