@@ -51,7 +51,7 @@
     tapToTalk: false,
   };
 
-  hydrateSettingsFromUrl();
+  dropUnchosenRemoteApi();
 
   if (els.startBtn) els.startBtn.addEventListener("click", startAssist);
   const openSettingsBtn = document.getElementById("open-settings");
@@ -73,21 +73,42 @@
     }
   });
 
+  function storedApi() {
+    return (localStorage.getItem("glassesApi") || "").replace(/\/$/, "");
+  }
+
+  function dropUnchosenRemoteApi() {
+    if (localStorage.getItem("glassesApiChosen") === "1") return;
+    const base = storedApi();
+    if (!base) return;
+    try {
+      if (new URL(base, location.origin).origin !== location.origin) {
+        localStorage.removeItem("glassesApi");
+      }
+    } catch (error) {
+      localStorage.removeItem("glassesApi");
+    }
+  }
+
   function settings() {
+    const chosen = localStorage.getItem("glassesApiChosen") === "1";
     return {
-      apiBaseUrl: (localStorage.getItem("glassesApi") || "").replace(/\/$/, ""),
+      apiBaseUrl: chosen ? storedApi() : "",
       appToken: localStorage.getItem("glassesToken") || "",
     };
   }
 
-  function hydrateSettingsFromUrl() {
-    const params = new URLSearchParams(location.search);
-    if (params.get("token")) {
-      localStorage.setItem("glassesToken", params.get("token"));
+  function memoryKey() {
+    let key = localStorage.getItem("glassesMemoryKey") || "";
+    if (key.length >= 16 && key.length <= 128) return key;
+    const bytes = new Uint8Array(24);
+    if (window.crypto && window.crypto.getRandomValues) window.crypto.getRandomValues(bytes);
+    else {
+      for (let i = 0; i < bytes.length; i += 1) bytes[i] = Math.floor(Math.random() * 256);
     }
-    if (params.get("api")) {
-      localStorage.setItem("glassesApi", params.get("api").replace(/\/$/, ""));
-    }
+    key = Array.from(bytes, (item) => item.toString(16).padStart(2, "0")).join("");
+    localStorage.setItem("glassesMemoryKey", key);
+    return key;
   }
 
   function userId() {
@@ -201,6 +222,7 @@
     if (token) {
       next["X-App-Token"] = token;
     }
+    next["X-Memory-Key"] = memoryKey();
     return next;
   }
 
@@ -939,7 +961,7 @@
   }
 
   function openSettings(fromGate) {
-    els.apiInput.value = settings().apiBaseUrl;
+    els.apiInput.value = storedApi();
     els.tokenInput.value = settings().appToken;
     els.settings.dataset.fromGate = fromGate ? "1" : "0";
     els.settings.classList.remove("hidden");
@@ -952,7 +974,9 @@
   }
 
   function saveSettings() {
-    localStorage.setItem("glassesApi", els.apiInput.value.trim().replace(/\/$/, ""));
+    const api = els.apiInput.value.trim().replace(/\/$/, "");
+    localStorage.setItem("glassesApi", api);
+    localStorage.setItem("glassesApiChosen", api ? "1" : "0");
     localStorage.setItem("glassesToken", els.tokenInput.value.trim());
     closeSettings(true);
   }
@@ -977,13 +1001,11 @@
   const reconnectMicBtn = document.getElementById("reconnect-mic");
   if (reconnectMicBtn) reconnectMicBtn.addEventListener("click", () => openMic({ announce: true }));
   readStoredNotes();
-  ensureLocalToken().finally(() => {
-    refreshHighlights();
-    setInterval(refreshHighlights, 2000);
-    openCamera({ announce: false })
-      .then(() => openMic({ announce: false }))
-      .then(() => beginAssignedTask());
-  });
+  refreshHighlights();
+  setInterval(refreshHighlights, 2000);
+  openCamera({ announce: false })
+    .then(() => openMic({ announce: false }))
+    .then(() => beginAssignedTask());
 
   function assignedTask() {
     const value = new URLSearchParams(location.search).get("task") || "";
@@ -1007,26 +1029,4 @@
     if (!state.recording && state.sensors.camera) startLiveTimer(true);
   }
 
-  function localDemoHost() {
-    const host = location.hostname;
-    if (host === "localhost" || host === "127.0.0.1" || host === "::1") return true;
-    const parts = host.split(".").map((item) => Number(item));
-    if (parts.length !== 4 || parts.some((item) => !Number.isInteger(item) || item < 0 || item > 255)) return false;
-    if (parts[0] === 10 || (parts[0] === 192 && parts[1] === 168)) return true;
-    return parts[0] === 172 && parts[1] >= 16 && parts[1] <= 31;
-  }
-
-  async function ensureLocalToken() {
-    if (settings().appToken) return;
-    if (!localDemoHost()) return;
-    try {
-      const res = await fetch("/local-app-token");
-      if (!res.ok) return;
-      const payload = await res.json();
-      const token = String((payload && payload.token) || "");
-      if (token) localStorage.setItem("glassesToken", token);
-    } catch (error) {
-      /* 本机口令没拿到时，设置页仍可手填。 */
-    }
-  }
 })();

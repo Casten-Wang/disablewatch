@@ -112,14 +112,20 @@ class LongMemoryInferTests(unittest.TestCase):
             )
         )
 
-    def _infer(self, client, **data):
+    def _headers(self, memory_key="memory-key-0123456789"):
+        headers = {"X-App-Token": "secret"}
+        if memory_key:
+            headers["X-Memory-Key"] = memory_key
+        return headers
+
+    def _infer(self, client, memory_key="memory-key-0123456789", **data):
         payload = {"question": "请判断当前是否安全，并告诉我目标在哪个方向。", "mode": "precise"}
         payload.update(data)
         return client.post(
             "/infer",
             files={"image": ("scene.jpg", b"fake-jpeg", "image/jpeg")},
             data=payload,
-            headers={"X-App-Token": "secret"},
+            headers=self._headers(memory_key),
         )
 
     def test_without_user_id_speech_stays_the_same(self):
@@ -167,7 +173,7 @@ class LongMemoryInferTests(unittest.TestCase):
         listed = client.get(
             "/highlights",
             params={"user_id": "user-r"},
-            headers={"X-App-Token": "secret"},
+            headers=self._headers(),
         )
         self.assertEqual(listed.status_code, 200)
         self.assertIn("常找无糖可乐", listed.json()["highlights"])
@@ -188,7 +194,7 @@ class LongMemoryInferTests(unittest.TestCase):
         deleted = client.delete(
             "/highlights",
             params={"user_id": "user-r"},
-            headers={"X-App-Token": "secret"},
+            headers=self._headers(),
         )
         self.assertEqual(deleted.status_code, 200)
         self.assertEqual(deleted.json()["highlights"], [])
@@ -209,3 +215,29 @@ class LongMemoryInferTests(unittest.TestCase):
         self.assertEqual(live.json()["understanding"]["kind"], "watch")
         self.assertTrue(live.json()["sensors"]["camera"])
         self.assertNotIn("可乐", live.json()["result"]["speech"] or "")
+
+    def test_other_memory_key_cannot_read_highlights(self):
+        service = LongMemoryService(enabled=False)
+        client = self._client(service)
+        saved = self._infer(client, spoken_text="帮我找无糖可乐", session_id="isol", user_id="user-r")
+        self.assertEqual(saved.status_code, 200)
+        self.assertIn("常找无糖可乐", saved.json()["highlights"])
+        missing = client.get(
+            "/highlights",
+            params={"user_id": "user-r"},
+            headers={"X-App-Token": "secret"},
+        )
+        self.assertEqual(missing.status_code, 401)
+        other = client.get(
+            "/highlights",
+            params={"user_id": "user-r"},
+            headers=self._headers("another-memory-key-99"),
+        )
+        self.assertEqual(other.status_code, 200)
+        self.assertEqual(other.json()["highlights"], [])
+        own = client.get(
+            "/highlights",
+            params={"user_id": "user-r"},
+            headers=self._headers(),
+        )
+        self.assertIn("常找无糖可乐", own.json()["highlights"])

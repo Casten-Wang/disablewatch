@@ -23,7 +23,7 @@ RISK_LABELS = {
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 QR_IMAGE_PATH = os.path.join(APP_DIR, "static", "miniprogram-qr.png")
 MINIPROGRAM_API_BASE = os.getenv("MINIPROGRAM_API_BASE", "https://watchapi.divesee.com")
-MINIPROGRAM_APP_TOKEN = os.getenv("APP_TOKEN", "2044b75d853197d2d06f048056369618")
+APP_TOKEN_READY = bool(os.getenv("APP_TOKEN", "").strip())
 
 CUSTOM_CSS = """
 .gradio-container { max-width: 1280px !important; }
@@ -179,7 +179,7 @@ def build_app(runner: MiniCPMOAccessibilityRunner) -> gr.Blocks:
 请在小程序「设置」页填写：
 
 - **服务器地址：** `{MINIPROGRAM_API_BASE}`
-- **业务口令（APP_TOKEN）：** `{MINIPROGRAM_APP_TOKEN}`
+- **业务口令：** 只放在服务器的 `APP_TOKEN` 环境变量里，这个页面不显示口令。{"已配置。" if APP_TOKEN_READY else "当前服务器还没有配置。"}
 
 接口对应：`GET /health`、`POST /infer`、`POST /tts`。请求头携带 `X-App-Token`。
 """

@@ -1,13 +1,14 @@
 import argparse
 import asyncio
-import ipaddress
+import hashlib
+import hmac
+import json
 import os
 import tempfile
 from collections import defaultdict
 from typing import Dict, Optional
 
 from fastapi import FastAPI, File, Form, Header, HTTPException, Request, UploadFile
-from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 
@@ -67,6 +68,65 @@ def _header_token(x_app_token: str, authorization: str) -> str:
     return ""
 
 
+def _tokens_match(expected: str, incoming: str) -> bool:
+    if not expected or not incoming:
+        return False
+    return hmac.compare_digest(expected, incoming)
+
+
+def _scoped_user(user_id: str, memory_key: str, *, required: bool) -> str:
+    """重点按「用户编号 + 记忆钥匙」隔离。只知道编号读不到别人的记录。"""
+    uid = str(user_id or "").strip()[:64]
+    key = str(memory_key or "").strip()
+    if not uid:
+        return ""
+    if len(key) < 16 or len(key) > 128:
+        if required:
+            raise HTTPException(status_code=401, detail="缺少记忆钥匙")
+        return ""
+    return hashlib.sha256(uid.encode() + b"\n" + key.encode()).hexdigest()[:32]
+
+
+async def _read_limited(upload: UploadFile, limit: int, detail: str) -> bytes:
+    chunks = []
+    total = 0
+    while True:
+        block = await upload.read(65536)
+        if not block:
+            break
+        total += len(block)
+        if total > limit:
+            raise HTTPException(status_code=413, detail=detail)
+        chunks.append(block)
+    return b"".join(chunks)
+
+
+async def _read_json(request: Request, limit: int = 65536, detail: str = "需要 JSON") -> dict:
+    declared = request.headers.get("content-length", "")
+    if declared:
+        try:
+            size = int(declared)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=detail) from exc
+        if size > limit:
+            raise HTTPException(status_code=413, detail="请求体过大")
+    chunks = []
+    total = 0
+    async for block in request.stream():
+        total += len(block)
+        if total > limit:
+            raise HTTPException(status_code=413, detail="请求体过大")
+        chunks.append(block)
+    raw = b"".join(chunks)
+    try:
+        payload = json.loads(raw) if raw else None
+    except json.JSONDecodeError as exc:
+        raise HTTPException(status_code=400, detail=detail) from exc
+    if not isinstance(payload, dict):
+        raise HTTPException(status_code=400, detail=detail)
+    return payload
+
+
 def _device_key(token_id: str, session_id: str) -> str:
     return f"{token_id}:{session_id}"
 
@@ -99,20 +159,17 @@ def _backup_profile(runner) -> str:
 
 def create_app(
     runner: MiniCPMOAccessibilityRunner,
-    app_token: str = "",
+    app_token: Optional[str] = None,
     max_upload_bytes: int = DEFAULT_MAX_UPLOAD_BYTES,
     asr_handler: Optional[ASRHandler] = None,
     task_store: Optional[TaskMemoryStore] = None,
     long_memory: Optional[LongMemoryService] = None,
 ) -> FastAPI:
     app = FastAPI(title="看见下一步 API", version="2.3.0")
-    app.add_middleware(
-        CORSMiddleware,
-        allow_origins=["*"],
-        allow_methods=["*"],
-        allow_headers=["*"],
-    )
-    required_token = (app_token or os.getenv("APP_TOKEN", "")).strip()
+    if app_token is None:
+        required_token = os.getenv("APP_TOKEN", "").strip()
+    else:
+        required_token = str(app_token).strip()
     upload_limit = int(os.getenv("MAX_UPLOAD_BYTES", max_upload_bytes))
     asr_limit = int(os.getenv("MAX_ASR_BYTES", DEFAULT_MAX_ASR_BYTES))
     asr_service = asr_handler or _build_asr_handler(runner)
@@ -122,16 +179,9 @@ def create_app(
 
     def verify_token(x_app_token: str = "", authorization: str = "") -> str:
         incoming = _header_token(x_app_token, authorization)
-        if required_token and incoming != required_token:
+        if not _tokens_match(required_token, incoming):
             raise HTTPException(status_code=401, detail="业务口令无效")
-        return incoming or "anonymous"
-
-    @app.get("/local-app-token")
-    def local_app_token(request: Request):
-        host = request.client.host if request.client else ""
-        if not _lan_client(host):
-            raise HTTPException(status_code=404, detail="not found")
-        return {"token": required_token}
+        return incoming
 
     @app.get("/health")
     def health():
@@ -169,6 +219,7 @@ def create_app(
         client: str = Form(""),
         x_app_token: str = Header(default="", alias="X-App-Token"),
         authorization: str = Header(default=""),
+        memory_key: str = Header(default="", alias="X-Memory-Key"),
     ):
         token_id = verify_token(x_app_token, authorization)
         infer_mode = mode if mode in {"live", "precise"} else "precise"
@@ -176,13 +227,11 @@ def create_app(
         if suffix not in ALLOWED_IMAGE_SUFFIXES:
             raise HTTPException(status_code=400, detail="仅支持 JPG、PNG 或 WEBP 图片")
 
-        content = await image.read()
+        content = await _read_limited(image, upload_limit, "图片过大，请降低拍照质量后重试")
         if not content:
             raise HTTPException(status_code=400, detail="图片为空")
-        if len(content) > upload_limit:
-            raise HTTPException(status_code=413, detail="图片过大，请降低拍照质量后重试")
 
-        sid = (session_id or "").strip() or token_id
+        sid = (session_id or "").strip()[:128] or token_id
         live_key = _device_key(token_id, sid)
         lock = INFER_LOCKS[live_key]
         spoken = str(spoken_text or "").strip()[:120]
@@ -201,7 +250,7 @@ def create_app(
         try:
             turn = _next_turn(live_key)
             previous = memory_store.get(sid)
-            uid = str(user_id or "").strip()[:64]
+            uid = _scoped_user(user_id, memory_key, required=False)
             topic = detail_topic(spoken)
             model_text = (
                 await asyncio.to_thread(runner.classify_utterance, spoken)
@@ -495,10 +544,7 @@ def create_app(
         authorization: str = Header(default=""),
     ):
         verify_token(x_app_token, authorization)
-        try:
-            payload = await request.json()
-        except Exception as exc:
-            raise HTTPException(status_code=400, detail="请提交 JSON，包含 text 字段") from exc
+        payload = await _read_json(request, detail="请提交 JSON，包含 text 字段")
         text = str((payload or {}).get("text") or "").strip()[:200]
         if not text:
             raise HTTPException(status_code=400, detail="缺少播报文本")
@@ -525,11 +571,9 @@ def create_app(
                 status_code=501,
                 detail="未配置语音识别。请设置 ASR_API_BASE_URL，例如硅基流动 SenseVoice。",
             )
-        content = await audio.read()
+        content = await _read_limited(audio, asr_limit, "音频过大，请缩短录音后重试")
         if not content:
             raise HTTPException(status_code=400, detail="音频为空")
-        if len(content) > asr_limit:
-            raise HTTPException(status_code=413, detail="音频过大，请缩短录音后重试")
         lock = ASR_LOCKS[token_id]
         if lock.locked():
             raise HTTPException(status_code=429, detail="上一段语音仍在识别中，请稍后重试")
@@ -544,9 +588,10 @@ def create_app(
         user_id: str = "",
         x_app_token: str = Header(default="", alias="X-App-Token"),
         authorization: str = Header(default=""),
+        memory_key: str = Header(default="", alias="X-Memory-Key"),
     ):
         verify_token(x_app_token, authorization)
-        uid = str(user_id or "").strip()[:64]
+        uid = _scoped_user(user_id, memory_key, required=True)
         return {
             "highlights": long_term.list_highlights(uid),
             "memory": long_term.grouped(uid),
@@ -557,9 +602,10 @@ def create_app(
         user_id: str = "",
         x_app_token: str = Header(default="", alias="X-App-Token"),
         authorization: str = Header(default=""),
+        memory_key: str = Header(default="", alias="X-Memory-Key"),
     ):
         verify_token(x_app_token, authorization)
-        uid = str(user_id or "").strip()[:64]
+        uid = _scoped_user(user_id, memory_key, required=True)
         long_term.forget(uid)
         return {"highlights": [], "memory": long_term.grouped(uid)}
 
@@ -571,9 +617,7 @@ def create_app(
     ):
         """24 小时正文留在手机上。这里不落库，也不转发给记忆张量。"""
         verify_token(x_app_token, authorization)
-        body = await request.json()
-        if not isinstance(body, dict):
-            raise HTTPException(status_code=400, detail="需要 JSON")
+        body = await _read_json(request)
         text = str(body.get("text") or "").strip()[:200]
         if not text:
             raise HTTPException(status_code=400, detail="没有要记的话")
@@ -587,9 +631,7 @@ def create_app(
     ):
         """从手机传来的 24 小时记要里检索，再让模型只根据这些记要回答。"""
         verify_token(x_app_token, authorization)
-        body = await request.json()
-        if not isinstance(body, dict):
-            raise HTTPException(status_code=400, detail="需要 JSON")
+        body = await _read_json(request)
         question = str(body.get("question") or "").strip()[:200]
         notes = body.get("notes") if isinstance(body.get("notes"), list) else []
         memories = texts_for_question(question, notes)
@@ -604,9 +646,7 @@ def create_app(
     ):
         """语音转成文字之后：问句从记要里调，其他原话记下来。"""
         verify_token(x_app_token, authorization)
-        body = await request.json()
-        if not isinstance(body, dict):
-            raise HTTPException(status_code=400, detail="需要 JSON")
+        body = await _read_json(request)
         text = str(body.get("text") or "").strip()[:200]
         if not text:
             raise HTTPException(status_code=400, detail="没有听到话")
@@ -640,19 +680,6 @@ def create_app(
         app.mount("/phone", StaticFiles(directory=PHONE_DIR, html=True), name="phone")
 
     return app
-
-
-def _lan_client(host: str) -> bool:
-    value = str(host or "").strip()
-    if value.startswith("::ffff:"):
-        value = value.split("::ffff:", 1)[1]
-    if value in {"localhost", "127.0.0.1", "::1"}:
-        return True
-    try:
-        address = ipaddress.ip_address(value)
-    except ValueError:
-        return False
-    return address.is_loopback or address.is_private
 
 
 def _build_asr_handler(runner: MiniCPMOAccessibilityRunner) -> ASRHandler:

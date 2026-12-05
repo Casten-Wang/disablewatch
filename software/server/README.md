@@ -180,7 +180,7 @@ curl http://127.0.0.1:8000/health
 curl http://127.0.0.1:8000/models
 ```
 
-正式给微信小程序使用时，请设置 `APP_TOKEN`，请求头带 `X-App-Token`。部署步骤见仓库根目录 [`DEPLOY.md`](../DEPLOY.md)。
+服务器必须设置 `APP_TOKEN`，请求头带 `X-App-Token`。没设置时，识别、语音和记忆接口返回 401。部署步骤见仓库根目录 [`DEPLOY.md`](../DEPLOY.md)。
 
 图片推理：
 
