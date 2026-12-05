@@ -16,6 +16,7 @@ from minicpmo_runner import (
     InferenceResult,
     MiniCPMOAccessibilityRunner,
     humanize_search_speech,
+    sanitize_chat,
     sanitize_guidance,
 )
 from services.asr import ASRHandler
@@ -30,13 +31,16 @@ from services.long_memory import (
     blend_recall,
     build_highlights,
     build_long_memory,
+    is_cancel,
     is_negation,
     is_recall,
     scrub_speech,
 )
 from services.sensing import band_from_tof_mm, object_found
 from services.task_memory import (
+    TaskMemory,
     TaskMemoryStore,
+    TaskRevision,
     apply_revision,
     format_task_context,
     revise_main_task,
@@ -203,6 +207,26 @@ def create_app(
             "profiles": runner.available_profiles(),
         }
 
+    @app.post("/task/cancel")
+    async def cancel_task(
+        session_id: str = Form(""),
+        x_app_token: str = Header(default="", alias="X-App-Token"),
+        authorization: str = Header(default=""),
+    ):
+        token_id = verify_token(x_app_token, authorization)
+        sid = (session_id or "").strip()[:128] or token_id
+        memory_store.save(
+            TaskMemory(
+                session_id=sid,
+                intent="",
+                target="",
+                main_task="",
+                question="",
+                done=True,
+            )
+        )
+        return {"ok": True, "speech": "好，这个不找了。", "main_task": ""}
+
     @app.post("/infer")
     async def infer(
         image: UploadFile = File(...),
@@ -215,6 +239,7 @@ def create_app(
         session_id: str = Form(""),
         user_id: str = Form(""),
         spoken_text: str = Form(""),
+        web_notes: str = Form(""),
         # client=phone：图来自眼镜，这句话来自手机网页。字段和其它端一样。
         client: str = Form(""),
         x_app_token: str = Header(default="", alias="X-App-Token"),
@@ -286,6 +311,7 @@ def create_app(
                 task_spoken = ""
             else:
                 task_spoken = spoken
+            cancelled = bool(spoken) and (is_cancel(spoken) or model_stop)
             if str(tof_mm or "").strip():
                 distance_band = band_from_tof_mm(tof_mm)
             if topic and active_task and previous and previous.intent in {"find_product", "find_entrance", "find_cashier"}:
@@ -302,6 +328,28 @@ def create_app(
             )
             if topic and active_task:
                 revision = revise_main_task(previous, "")
+            if previous and previous.done and not task_spoken and not cancelled:
+                revision.main_task = ""
+            if cancelled:
+                memory_store.save(
+                    TaskMemory(
+                        session_id=sid,
+                        intent="",
+                        target="",
+                        main_task="",
+                        question="",
+                        done=True,
+                    )
+                )
+                revision = TaskRevision(
+                    decision="cancel",
+                    intent="",
+                    target="",
+                    main_task="",
+                    question="",
+                    spoken_text=spoken,
+                    reason="使用者取消了这次寻找",
+                )
             if kind == "watch":
                 question_used = (
                     "请看眼前这一帧。有危险先说注意。"
@@ -330,11 +378,18 @@ def create_app(
             tmp_path = ""
             try:
                 if kind == "chat":
-                    if model_stop or is_negation(spoken):
+                    if cancelled:
+                        chat_speech = "好，这个不找了。"
+                    elif is_negation(spoken):
                         chat_speech = "先停一下，这个先不找。"
                     elif spoken and not asking_past:
-                        chat_speech = sanitize_guidance(
-                            await asyncio.to_thread(runner.chat_reply, spoken, chat_turns.recent(sid))
+                        chat_speech = sanitize_chat(
+                            await asyncio.to_thread(
+                                runner.chat_reply,
+                                spoken,
+                                chat_turns.recent(sid),
+                                str(web_notes or "")[:160],
+                            )
                         )
                         if chat_speech:
                             chat_turns.append(sid, spoken, chat_speech)

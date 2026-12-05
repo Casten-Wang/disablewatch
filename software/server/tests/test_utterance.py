@@ -137,6 +137,56 @@ class UtteranceInferTests(unittest.TestCase):
         self.assertFalse(body["sensors"]["tof"])
         self.assertNotIn("米", body["result"]["speech"])
 
+    def test_cancel_clears_the_find_task(self):
+        runner = MiniCPMOAccessibilityRunner(mock=True)
+        runner.load()
+        store = TaskMemoryStore()
+        client = TestClient(create_app(runner, app_token="secret", task_store=store))
+        headers = {"X-App-Token": "secret"}
+        started = client.post(
+            "/infer",
+            files={"image": ("scene.jpg", b"fake-jpeg", "image/jpeg")},
+            data={"spoken_text": "帮我找可乐", "session_id": "cancel", "user_id": "user-cancel", "mode": "precise"},
+            headers=headers,
+        )
+        self.assertEqual(started.status_code, 200)
+        self.assertIn("可乐", started.json()["result"]["speech"])
+        stopped = client.post(
+            "/infer",
+            files={"image": ("scene.jpg", b"fake-jpeg", "image/jpeg")},
+            data={"spoken_text": "不找了", "session_id": "cancel", "user_id": "user-cancel", "mode": "precise"},
+            headers=headers,
+        )
+        self.assertEqual(stopped.status_code, 200)
+        body = stopped.json()
+        self.assertEqual(body["task"]["decision"], "cancel")
+        self.assertEqual(body["task"]["main_task"], "")
+        self.assertIn("不找了", body["result"]["speech"])
+        button = client.post("/task/cancel", data={"session_id": "cancel"}, headers=headers)
+        self.assertEqual(button.status_code, 200)
+        self.assertEqual(button.json()["main_task"], "")
+
+    def test_weather_note_is_spoken(self):
+        runner = MiniCPMOAccessibilityRunner(mock=True)
+        runner.load()
+        client = TestClient(create_app(runner, app_token="secret", task_store=TaskMemoryStore()))
+        response = client.post(
+            "/infer",
+            files={"image": ("scene.jpg", b"fake-jpeg", "image/jpeg")},
+            data={
+                "spoken_text": "天气咋样",
+                "session_id": "weather",
+                "mode": "precise",
+                "web_notes": "你这边现在晴，大约23度。",
+            },
+            headers={"X-App-Token": "secret"},
+        )
+        self.assertEqual(response.status_code, 200)
+        speech = response.json()["result"]["speech"]
+        self.assertIn("23度", speech)
+        self.assertNotIn("我在听", speech)
+        self.assertNotIn("无法准确判断", speech)
+
     def test_task_uses_tof_millimetres_as_a_band(self):
         runner = MiniCPMOAccessibilityRunner(mock=True)
         runner.load()

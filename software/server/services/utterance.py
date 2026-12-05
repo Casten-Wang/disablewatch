@@ -3,6 +3,7 @@
 import json
 import re
 
+from services.long_memory import is_cancel
 from services.task_memory import detect_intent, intent_label, looks_like_product_request
 
 MODEL_INTENTS = (
@@ -92,6 +93,8 @@ def understand_speech(text: str, model_text: str = "") -> dict:
     spoken = str(text or "").replace("\n", " ").strip()
     if not spoken:
         return _pack("", "rule", "", "")
+    if is_cancel(spoken):
+        return _pack("stop", "rule", "", "不找了")
     if is_day_summary(spoken):
         return _pack("", "rule", "", "问今天发生了什么")
     mapped, target, summary, model_kind = _parse_model(model_text)

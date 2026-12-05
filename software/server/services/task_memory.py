@@ -233,6 +233,11 @@ def looks_like_product_request(text: str) -> bool:
     return True
 
 
+def _single_goal(text: str) -> str:
+    head = str(text or "").split("；补充")[0].strip()
+    return head[:40]
+
+
 def build_question(intent: str, spoken_text: str, previous_question: str = "", target: str = "") -> str:
     text = spoken_text.strip()
     if intent == "find_entrance":
@@ -280,12 +285,12 @@ def revise_main_task(
     text = str(spoken_text or "").replace("\n", " ").strip()
     detected = str(intent_override or "").strip() or detect_intent(text)
     if not text:
-        if previous and previous.main_task:
+        if previous and previous.main_task and not previous.done:
             return TaskRevision(
                 decision="keep",
                 intent=previous.intent,
                 target=previous.target,
-                main_task=previous.main_task,
+                main_task=_single_goal(previous.main_task),
                 question=previous.question,
                 spoken_text="",
                 reason="没有新的语音，沿用上次主任务",
@@ -344,9 +349,15 @@ def revise_main_task(
     if refine_like or same_intent:
         intent = detected or prev_intent
         merged_target = target or previous.target
-        main_task = previous.main_task
-        if target and target not in main_task:
-            main_task = f"{previous.main_task}；补充：{text}"
+        main_task = _single_goal(previous.main_task)
+        fresh_find = (
+            detected == "find_product"
+            and re.search(r"找|买|拿", text)
+            and not REFINE_RE.search(text)
+        )
+        if fresh_find:
+            main_task = text[:24]
+            merged_target = target or _product_target(text)
         question = (
             f"{previous.question} 用户补充：{text}"
             if previous.question
@@ -366,7 +377,7 @@ def revise_main_task(
         decision="keep",
         intent=prev_intent,
         target=previous.target,
-        main_task=previous.main_task,
+        main_task=_single_goal(previous.main_task),
         question=f"{previous.question} 用户说：{text}"[:240],
         spoken_text=text,
         reason="新语音未改变原主任务，继续回答该目的",

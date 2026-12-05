@@ -176,21 +176,30 @@ class MiniCPMOAccessibilityRunner:
             return ""
         return str(reply.text or "").strip()
 
-    def chat_reply(self, text: str, history=None) -> str:
+    def chat_reply(self, text: str, history=None, notes: str = "") -> str:
         spoken = str(text or "").strip()
-        if not spoken or self.mock:
+        if not spoken:
             return "我在听。你要找东西，或者问往哪边走，直接说就行。"
-        if self.gateway is None:
+        live = needs_live_info(spoken, history)
+        note = str(notes or "").strip()
+        snippets: List[str] = []
+        if note:
+            snippets = [note[:80]]
+        elif live and (self.mock or not self._search_ready()):
+            snippets = search_snippets(live_query(spoken, history))
+        if not self.mock and self.gateway is None:
             try:
                 self.load()
             except Exception:
-                return "我在听。你要找东西，或者问往哪边走，直接说就行。"
-        live = needs_live_info(spoken, history)
-        snippets: List[str] = []
-        if live and not self._search_ready():
-            snippets = search_snippets(live_query(spoken, history))
-            if not snippets and not prior_user_lines(history):
+                self.gateway = None
+        if self.mock or self.gateway is None:
+            if snippets:
+                return f"我查过了。{snippets[0]}"
+            if live and not prior_user_lines(history):
                 return "我没查到最新的消息。你要找东西或问路，直接说就行。"
+            return "我在听。你要找东西，或者问往哪边走，直接说就行。"
+        if live and not snippets and not self._search_ready() and not prior_user_lines(history):
+            return "我没查到最新的消息。你要找东西或问路，直接说就行。"
         prior = []
         for item in history or []:
             if not isinstance(item, dict):
@@ -753,6 +762,17 @@ def _speakable_chat(text: str) -> str:
     sentences = [part for part in re.split(r"(?<=[。！？])", cleaned) if part.strip()]
     cleaned = "".join(sentences[:2]) if sentences else cleaned
     return cleaned[:72]
+
+
+def sanitize_chat(text: str) -> str:
+    """闲聊可以留着气温的「度」，只去掉米和步。"""
+    cleaned = re.sub(
+        r"(?:约|大约|距离|还有|向前|向左|向右)?\s*[零一二两三四五六七八九十百\d.]+\s*(?:米|厘米|毫米|cm|步)",
+        "",
+        str(text or ""),
+        flags=re.IGNORECASE,
+    )
+    return cleaned.strip() or "我在听。你要找东西，或者问往哪边走，直接说就行。"
 
 
 def sanitize_guidance(text: str) -> str:

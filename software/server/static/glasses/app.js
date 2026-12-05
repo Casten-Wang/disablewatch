@@ -64,6 +64,8 @@
   if (els.closeSettings) els.closeSettings.addEventListener("click", () => closeSettings(false));
   if (els.preciseBtn) els.preciseBtn.addEventListener("click", () => captureAndInfer("precise"));
   if (els.stopBtn) els.stopBtn.addEventListener("click", stopAssist);
+  const cancelTaskBtn = document.getElementById("cancel-task");
+  if (cancelTaskBtn) cancelTaskBtn.addEventListener("click", cancelTask);
   bindHold(els.talkBtn, beginTalk, endTalk);
   if (els.header) bindLongPress(els.header, () => openSettings(false));
   document.addEventListener("keydown", onKeyDown);
@@ -183,12 +185,14 @@
     fillMemoryList("find-list", groups.finds);
     fillMemoryList("fix-list", groups.corrections);
     const now = document.getElementById("memory-now");
+    const goal = displayGoal(mainTask);
     if (now) {
-      const goal = String(mainTask || "").trim();
       if (goal) now.textContent = `正在找：${goal}`;
       else if (state.finishedLabel) now.textContent = `已经找到：${state.finishedLabel}`;
       else now.textContent = "正在找：还没有";
     }
+    const cancel = document.getElementById("cancel-task");
+    if (cancel) cancel.hidden = !goal;
   }
 
   async function refreshHighlights() {
@@ -250,8 +254,76 @@
     }
   }
 
+  function displayGoal(mainTask) {
+    return String(mainTask || "").split("；补充")[0].trim();
+  }
+
+  const WEATHER_PLACES = /北京|上海|广州|深圳|杭州|成都|重庆|武汉|南京|天津|西安|苏州|[\u4e00-\u9fff]{2,8}市/;
+
+  function skyText(code) {
+    const value = Number(code);
+    if (value === 0) return "晴";
+    if (value <= 3) return "多云";
+    if (value <= 48) return "有雾";
+    if (value <= 67) return "下雨";
+    if (value <= 77) return "下雪";
+    if (value <= 82) return "阵雨";
+    if (value <= 86) return "阵雪";
+    if (value >= 95) return "有雷雨";
+    return "天气有变化";
+  }
+
+  async function weatherNote(text) {
+    const spoken = String(text || "");
+    if (!/天气|气温|下雨|降温/.test(spoken) || WEATHER_PLACES.test(spoken)) return "";
+    const timer = new AbortController();
+    const timeout = setTimeout(() => timer.abort(), 4000);
+    try {
+      const geo = await fetch("https://get.geojs.io/v1/ip/geo.json", { signal: timer.signal }).then((res) => res.json());
+      const lat = Number(geo.latitude);
+      const lon = Number(geo.longitude);
+      if (!Number.isFinite(lat) || !Number.isFinite(lon)) return "";
+      const weather = await fetch(
+        `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&current=temperature_2m,weather_code&timezone=auto`,
+        { signal: timer.signal }
+      ).then((res) => res.json());
+      const current = weather.current || {};
+      const temp = Math.round(Number(current.temperature_2m));
+      if (!Number.isFinite(temp)) return "";
+      return `你这边现在${skyText(current.weather_code)}，大约${temp}度。`;
+    } catch (error) {
+      return "";
+    } finally {
+      clearTimeout(timeout);
+    }
+  }
+
+  async function cancelTask() {
+    const body = new FormData();
+    body.append("session_id", state.sessionId || "");
+    try {
+      const res = await fetch(apiUrl("/task/cancel"), {
+        method: "POST",
+        headers: headers(),
+        body,
+      });
+      const payload = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(payload.detail || "取消失败");
+      state.mainTask = "";
+      state.finishedLabel = "";
+      state.question = DEFAULT_QUESTION;
+      renderMemory({}, "");
+      const speech = payload.speech || "好，这个不找了。";
+      if (els.speech) els.speech.textContent = speech;
+      setStatus("这次不找了");
+      await speak(speech);
+    } catch (error) {
+      setStatus("取消失败", error.message || "取消失败");
+    }
+  }
+
   function shortGoal(mainTask) {
-    return String(mainTask || "")
+    return displayGoal(mainTask)
       .replace(/请|帮我|一下/g, "")
       .replace(/找|买|拿/g, "")
       .replace(/[：:，,。；;]/g, "")
@@ -459,6 +531,8 @@
       body.append("user_id", userId());
       body.append("spoken_text", spoken);
       body.append("client", "glasses");
+      const notes = await weatherNote(spoken);
+      if (notes) body.append("web_notes", notes);
       if (state.sensors.tof && state.tofMm) {
         body.append("tof_mm", state.tofMm);
       }
@@ -490,7 +564,11 @@
     const task = payload.task || {};
     const found = Boolean(task.found) || task.decision === "done";
     const incoming = String(task.main_task || (result && result.main_task) || "").trim();
-    if (found) {
+    if (task.decision === "cancel") {
+      state.finishedLabel = "";
+      state.mainTask = "";
+      state.question = DEFAULT_QUESTION;
+    } else if (found) {
       state.finishedLabel = shortGoal(incoming || state.mainTask) || state.finishedLabel || "它";
       state.mainTask = "";
       state.question = DEFAULT_QUESTION;

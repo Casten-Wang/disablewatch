@@ -3,7 +3,7 @@ from unittest.mock import patch
 
 from minicpmo_runner import MiniCPMOAccessibilityRunner
 from services.chat_turns import TURN_TTL_S, ChatTurnStore
-from services.web_search import snippets_from_html
+from services.web_search import snippets_from_html, weather_line_from_text, search_snippets
 
 
 class ChatTurnTests(unittest.TestCase):
@@ -45,3 +45,22 @@ class ChatTurnTests(unittest.TestCase):
     def test_snippets_come_from_result_text(self):
         html = '<a class="result__snippet" href="/x">北京今天多云，没有雨。</a>'
         self.assertEqual(snippets_from_html(html), ["北京今天多云，没有雨。"])
+
+    def test_weather_line_speaks_celsius(self):
+        self.assertEqual(weather_line_from_text("上海", "Clear  +23°C"), "上海现在晴，大约23度。")
+
+    def test_unnamed_weather_does_not_use_the_server_city(self):
+        self.assertEqual(search_snippets("天气咋样"), [])
+
+    def test_mock_chat_speaks_a_weather_note(self):
+        runner = MiniCPMOAccessibilityRunner(mock=True)
+        speech = runner.chat_reply("天气咋样", notes="你这边现在晴，大约23度。")
+        self.assertIn("23度", speech)
+        self.assertNotIn("我在听", speech)
+
+    def test_chat_keeps_temperature_degrees(self):
+        from minicpmo_runner import sanitize_chat
+
+        speech = sanitize_chat("我查过了。你这边现在晴，大约23度。")
+        self.assertIn("23度", speech)
+        self.assertNotIn("无法准确判断", speech)
