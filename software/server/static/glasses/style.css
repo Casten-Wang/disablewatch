@@ -457,6 +457,19 @@ h1 {
   font-weight: 700;
 }
 
+.cancel-task {
+  margin: 0 4px 12px;
+  min-height: 52px;
+  padding: 0 18px;
+  border: 0;
+  border-radius: 16px;
+  background: #2a3140;
+  color: #f4f7fb;
+  font: inherit;
+  font-size: 20px;
+  font-weight: 700;
+}
+
 .memory-head {
   margin: 14px 4px 8px;
   color: var(--muted);

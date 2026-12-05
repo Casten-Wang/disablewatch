@@ -18,6 +18,8 @@ def object_found(parsed: dict, intent: str) -> bool:
     """找东西的任务已经指出具体位置时，这条任务可以结束。"""
     if str(intent or "") not in LOCATE_INTENTS or not isinstance(parsed, dict):
         return False
+    if parsed.get("target_visible") is False:
+        return False
     direction = str(parsed.get("direction") or "")
     if direction not in KNOWN_DIRECTIONS:
         return False

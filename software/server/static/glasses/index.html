@@ -25,18 +25,17 @@
             <p id="speech" class="speech" role="status" aria-live="assertive">点一下，说要找什么。</p>
             <p id="heard" class="heard"></p>
             <p id="memory-now" class="memory-now">正在找：还没有</p>
+            <button id="cancel-task" class="cancel-task" type="button" hidden>不找了</button>
             <p id="meta" class="meta-line"></p>
             <p id="mic-line" class="mic-line">正在连接麦克风</p>
             <button id="reconnect-mic" class="mic-retry" type="button">重连麦克风</button>
             <button id="talk-btn" class="voice-btn" type="button">点一下说话</button>
-            <p class="safety">手杖照常用。过马路别靠我。</p>
           </section>
           <div class="home-bar" aria-hidden="true"></div>
           <div id="settings" class="settings hidden" role="dialog" aria-labelledby="settings-title">
             <div class="gate-card">
               <h2 id="settings-title">连接设置</h2>
-              <label for="api-input">服务器地址</label>
-              <input id="api-input" type="url" autocomplete="off" />
+              <p class="heard">接口就在这个网站里。</p>
               <label for="token-input">使用密码</label>
               <input id="token-input" type="password" autocomplete="off" />
               <button id="save-settings" type="button">保存</button>
@@ -46,6 +45,6 @@
         </div>
       </div>
     </main>
-    <script src="./app.js?v=13"></script>
+    <script src="./app.js?v=19"></script>
   </body>
 </html>

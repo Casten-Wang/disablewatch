@@ -40,6 +40,11 @@ class UtteranceUnderstandingTests(unittest.TestCase):
         self.assertEqual(heard["kind"], "task")
         self.assertEqual(heard["target"], "甜的饮料")
 
+    def test_a_sentence_is_not_a_thing_to_find(self):
+        heard = understand_speech("没有问他")
+        self.assertEqual(heard["kind"], "chat")
+        self.assertNotEqual(heard["intent"], "find_product")
+
     def test_small_talk_is_not_a_search(self):
         heard = understand_speech("今天天气怎么样")
         self.assertEqual(heard["kind"], "chat")
@@ -47,6 +52,15 @@ class UtteranceUnderstandingTests(unittest.TestCase):
         news = understand_speech("今天有什么大事发生")
         self.assertEqual(news["kind"], "chat")
         self.assertEqual(news["intent"], "")
+
+    def test_why_questions_stay_in_chat(self):
+        why = understand_speech("为什么")
+        self.assertEqual(why["kind"], "chat")
+        meaning = understand_speech("这是什么意思")
+        self.assertEqual(meaning["kind"], "chat")
+        way = understand_speech("怎么走")
+        self.assertEqual(way["kind"], "task")
+        self.assertEqual(way["intent"], "guide_way")
 
     def test_tof_reading_becomes_a_coarse_band(self):
         self.assertEqual(band_from_tof_mm(300), "半臂")
@@ -72,6 +86,8 @@ class UtteranceUnderstandingTests(unittest.TestCase):
         self.assertTrue(object_found(seen, "find_product"))
         self.assertFalse(object_found(missing, "find_product"))
         self.assertFalse(object_found(seen, "guide_way"))
+        hidden = dict(seen, target_visible=False)
+        self.assertFalse(object_found(hidden, "find_product"))
 
 
 @unittest.skipIf(TestClient is None, "未安装 fastapi，跳过接口测试")
@@ -121,6 +137,56 @@ class UtteranceInferTests(unittest.TestCase):
         self.assertFalse(body["sensors"]["tof"])
         self.assertNotIn("米", body["result"]["speech"])
 
+    def test_cancel_clears_the_find_task(self):
+        runner = MiniCPMOAccessibilityRunner(mock=True)
+        runner.load()
+        store = TaskMemoryStore()
+        client = TestClient(create_app(runner, app_token="secret", task_store=store))
+        headers = {"X-App-Token": "secret"}
+        started = client.post(
+            "/infer",
+            files={"image": ("scene.jpg", b"fake-jpeg", "image/jpeg")},
+            data={"spoken_text": "帮我找可乐", "session_id": "cancel", "user_id": "user-cancel", "mode": "precise"},
+            headers=headers,
+        )
+        self.assertEqual(started.status_code, 200)
+        self.assertIn("可乐", started.json()["result"]["speech"])
+        stopped = client.post(
+            "/infer",
+            files={"image": ("scene.jpg", b"fake-jpeg", "image/jpeg")},
+            data={"spoken_text": "不找了", "session_id": "cancel", "user_id": "user-cancel", "mode": "precise"},
+            headers=headers,
+        )
+        self.assertEqual(stopped.status_code, 200)
+        body = stopped.json()
+        self.assertEqual(body["task"]["decision"], "cancel")
+        self.assertEqual(body["task"]["main_task"], "")
+        self.assertIn("不找了", body["result"]["speech"])
+        button = client.post("/task/cancel", data={"session_id": "cancel"}, headers=headers)
+        self.assertEqual(button.status_code, 200)
+        self.assertEqual(button.json()["main_task"], "")
+
+    def test_weather_note_is_spoken(self):
+        runner = MiniCPMOAccessibilityRunner(mock=True)
+        runner.load()
+        client = TestClient(create_app(runner, app_token="secret", task_store=TaskMemoryStore()))
+        response = client.post(
+            "/infer",
+            files={"image": ("scene.jpg", b"fake-jpeg", "image/jpeg")},
+            data={
+                "spoken_text": "天气咋样",
+                "session_id": "weather",
+                "mode": "precise",
+                "web_notes": "你这边现在晴，大约23度。",
+            },
+            headers={"X-App-Token": "secret"},
+        )
+        self.assertEqual(response.status_code, 200)
+        speech = response.json()["result"]["speech"]
+        self.assertIn("23度", speech)
+        self.assertNotIn("我在听", speech)
+        self.assertNotIn("无法准确判断", speech)
+
     def test_task_uses_tof_millimetres_as_a_band(self):
         runner = MiniCPMOAccessibilityRunner(mock=True)
         runner.load()
@@ -148,3 +214,18 @@ class UtteranceInferTests(unittest.TestCase):
         self.assertFalse(body["sensors"]["tof"])
         self.assertNotIn("米", body["result"]["speech"])
         self.assertNotIn("500", body["result"]["speech"])
+
+
+    def test_explanations_reach_chat_through_the_infer_endpoint(self):
+        runner = MiniCPMOAccessibilityRunner(mock=True)
+        runner.load()
+        client = TestClient(create_app(runner, app_token="explain", task_store=TaskMemoryStore()))
+        for text in ("为什么天是蓝的", "这是什么意思", "为什么价格上涨"):
+            with self.subTest(text=text):
+                response = client.post("/infer",
+                    files={"image": ("scene.jpg", b"fake-jpeg", "image/jpeg")},
+                    data={"spoken_text": text, "session_id": text},
+                    headers={"X-App-Token": "explain"})
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.json()["understanding"]["kind"], "chat")
+                self.assertFalse(response.json()["sensors"]["camera"])
