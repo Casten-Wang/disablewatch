@@ -498,6 +498,8 @@ def normalize_result(value: Dict[str, Any]) -> Dict[str, Any]:
         "slot": slot,
         "place_index": place_index,
         "target_visible": _as_optional_bool(value.get("target_visible")),
+        "target_match": value.get("target_match") if value.get("target_match") in {"exact", "candidate", "absent"} else "unknown",
+        "candidate_description": str(value.get("candidate_description") or "")[:60],
     }
 
 
@@ -648,6 +650,8 @@ def _mock_vision_result(question: str, extra_prompt: str = "") -> Dict[str, Any]
         return {
             "intent": "find_product",
             "scene": "货架区域",
+            "target_visible": True,
+            "target_match": "exact",
             "target": goal,
             "direction": "正前方",
             "proximity": "较近",

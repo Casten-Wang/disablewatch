@@ -435,3 +435,20 @@ test('right swipe cancels the search and controls do not trigger screen gestures
   dispatchPointer(h, 'pointerup', 160, 200, control);
   assert.equal(cancels, 1);
 });
+
+
+test('located retains goal until user confirms and retry clears completion', () => {
+  const h = harness();
+  const payload = (stage, decision, mainTask, speech) => ({status:'ok', speak:false,
+    task:{stage, decision, completed:stage==='completed', found:stage!=='searching', main_task:mainTask},
+    result:{speech, main_task:mainTask, confidence:'high', risk_level:'low'}});
+  h.handlePayload(payload('located','located','找我的咖啡','我看到你的咖啡了。你找到了吗？'),'precise');
+  assert.equal(h.state.mainTask, '找我的咖啡');
+  assert.equal(h.state.finishedLabel, '');
+  h.handlePayload(payload('completed','done','','好，这次寻找结束。'),'precise');
+  assert.equal(h.state.mainTask, '');
+  assert.ok(h.state.finishedLabel);
+  h.handlePayload(payload('searching','refine','找我的咖啡','我继续帮你找。'),'precise');
+  assert.equal(h.state.mainTask, '找我的咖啡');
+  assert.equal(h.state.finishedLabel, '');
+});

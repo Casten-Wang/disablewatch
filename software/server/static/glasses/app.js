@@ -842,7 +842,8 @@
     }
     const result = payload.result || null;
     const task = payload.task || {};
-    const found = Boolean(task.found) || task.decision === "done";
+    const found = task.completed === true || task.decision === "done";
+    const located = task.stage === "located";
     const incoming = String(task.main_task || (result && result.main_task) || "").trim();
     if (task.decision === "cancel") {
       state.finishedLabel = "";
@@ -887,7 +888,7 @@
       const nowLine = document.getElementById("memory-now");
       if (nowLine) nowLine.textContent = "正在找：已经找到";
     } else {
-      setStatus(hunting ? `正在帮你找${hunting}` : "正在看", speakNow ? speech : "");
+      setStatus(located ? "已定位，等你确认" : task.stage === "candidate" ? "发现候选，待核对" : hunting ? `正在帮你找${hunting}` : "正在看", speakNow ? speech : "");
     }
     els.meta.textContent = [
       result && result.direction ? result.direction : "",

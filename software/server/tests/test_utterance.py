@@ -73,6 +73,7 @@ class UtteranceUnderstandingTests(unittest.TestCase):
 
     def test_object_found_needs_a_place(self):
         seen = {
+            "target_visible": True, "target_match": "exact",
             "direction": "右前方",
             "confidence": "medium",
             "anchor": "柜子",
@@ -209,9 +210,9 @@ class UtteranceInferTests(unittest.TestCase):
         self.assertEqual(body["result"]["distance_band"], "一臂")
         self.assertIn("一臂远", body["result"]["speech"])
         self.assertNotIn("看起来已接近", body["result"]["speech"])
-        self.assertTrue(body["task"]["found"])
+        self.assertTrue(body["task"]["located"])
         self.assertTrue(body["sensors"]["camera"])
-        self.assertFalse(body["sensors"]["tof"])
+        self.assertTrue(body["sensors"]["tof"])
         self.assertNotIn("米", body["result"]["speech"])
         self.assertNotIn("500", body["result"]["speech"])
 
