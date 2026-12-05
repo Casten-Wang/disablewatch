@@ -7,6 +7,7 @@ mock 模式返回固定中文，便于无密钥联调。
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 import time
@@ -16,6 +17,20 @@ import urllib.request
 from typing import Any, Dict
 
 MOCK_ASR_TEXT = "请帮我找目标商品，先提醒风险，再给出方向。"
+
+
+class ASRServiceError(RuntimeError):
+    def __init__(self, code: str, message: str):
+        super().__init__(message)
+        self.code = code
+
+
+def _upstream_error(status: int) -> ASRServiceError:
+    if status in {401, 403}:
+        return ASRServiceError("asr_auth_failed", "语音识别服务鉴权失败，请检查服务平台、密钥和权限。")
+    if status == 429:
+        return ASRServiceError("asr_rate_limited", "语音识别服务繁忙，请稍后再试。")
+    return ASRServiceError("asr_unavailable", "语音识别服务暂时不可用，请稍后再试。")
 
 
 class ASRHandler:
@@ -46,7 +61,8 @@ class ASRHandler:
         if not self.base_url:
             raise RuntimeError("ASR 服务未配置，请设置 ASR_API_BASE_URL。")
         transcribe = _transcribe_mimo if self.provider == "mimo" else _transcribe_remote
-        text = transcribe(
+        text = await asyncio.to_thread(
+            transcribe,
             self.base_url,
             self.api_key,
             self.model,
@@ -95,8 +111,7 @@ def _transcribe_mimo(
         with urllib.request.urlopen(request, timeout=timeout) as response:
             raw = response.read().decode("utf-8", errors="replace")
     except urllib.error.HTTPError as exc:
-        detail = exc.read().decode("utf-8", errors="replace")[:200]
-        raise RuntimeError(f"ASR 服务返回 HTTP {exc.code}: {detail}") from exc
+        raise _upstream_error(exc.code) from exc
     except urllib.error.URLError as exc:
         raise RuntimeError(f"无法连接 ASR 服务：{exc.reason}") from exc
     try:
@@ -147,8 +162,7 @@ def _transcribe_remote(
         with urllib.request.urlopen(request, timeout=timeout) as response:
             raw = response.read().decode("utf-8", errors="replace")
     except urllib.error.HTTPError as exc:
-        detail = exc.read().decode("utf-8", errors="replace")[:200]
-        raise RuntimeError(f"ASR 服务返回 HTTP {exc.code}: {detail}") from exc
+        raise _upstream_error(exc.code) from exc
     except urllib.error.URLError as exc:
         raise RuntimeError(f"无法连接 ASR 服务：{exc.reason}") from exc
     try:
