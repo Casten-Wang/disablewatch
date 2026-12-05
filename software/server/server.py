@@ -5,6 +5,7 @@ import hmac
 import json
 import os
 import tempfile
+import time
 from collections import defaultdict
 from typing import Dict, Optional
 
@@ -36,6 +37,7 @@ from services.long_memory import (
     is_recall,
     scrub_speech,
 )
+from services.monitor import MonitorStore, inspect_image_meta
 from services.sensing import band_from_tof_mm, object_found
 from services.task_memory import (
     TaskMemory,
@@ -60,6 +62,7 @@ TURN_CLOCK: Dict[str, int] = {}
 TASK_STORE: Optional[TaskMemoryStore] = None
 GLASSES_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static", "glasses")
 PHONE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static", "phone")
+MONITOR_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static", "monitor")
 
 
 def _header_token(x_app_token: str, authorization: str) -> str:
@@ -140,9 +143,31 @@ def _next_turn(key: str) -> int:
     return TURN_CLOCK[key]
 
 
-def _remember_visual(key: str, route: str, turn: int, direction: str) -> None:
+def _prune_session_maps(max_keys: int = 256) -> None:
+    """Bound per-session in-memory state so long-running processes do not leak."""
+    active = {
+        key for locks in (INFER_LOCKS, SECOND_LOCKS, ASR_LOCKS)
+        for key, lock in locks.items() if lock.locked()
+    }
+    for mapping in (LIVE_LAST, VISUAL_TURNS, TURN_CLOCK):
+        for key in list(mapping):
+            if len(mapping) <= max_keys:
+                break
+            if key not in active:
+                mapping.pop(key, None)
+    for lock_map in (INFER_LOCKS, SECOND_LOCKS, ASR_LOCKS):
+        if len(lock_map) <= max_keys:
+            continue
+        for k in list(lock_map.keys()):
+            if len(lock_map) <= max_keys:
+                break
+            if not lock_map[k].locked():
+                lock_map.pop(k, None)
+
+
+def _remember_visual(key: str, route: str, turn: int, direction: str, task_sig: str = "") -> None:
     row = VISUAL_TURNS.setdefault(key, {})
-    row[route] = {"turn": turn, "direction": direction}
+    row[route] = {"turn": turn, "direction": direction, "task_sig": task_sig}
 
 
 def _other_visual(key: str, route: str):
@@ -168,6 +193,7 @@ def create_app(
     asr_handler: Optional[ASRHandler] = None,
     task_store: Optional[TaskMemoryStore] = None,
     long_memory: Optional[LongMemoryService] = None,
+    monitor_store: Optional[MonitorStore] = None,
 ) -> FastAPI:
     app = FastAPI(title="看见下一步 API", version="2.3.0")
     if app_token is None:
@@ -179,6 +205,11 @@ def create_app(
     asr_service = asr_handler or _build_asr_handler(runner)
     memory_store = task_store or _build_task_store()
     long_term = long_memory if long_memory is not None else build_long_memory()
+    monitor = monitor_store if monitor_store is not None else MonitorStore(log_path=os.getenv("MONITOR_LOG_PATH", ""))
+    @app.on_event("shutdown")
+    def close_monitor():
+        monitor.close()
+
     chat_turns = ChatTurnStore()
     cancelled_turns: Dict[str, int] = {}
 
@@ -190,6 +221,8 @@ def create_app(
 
     def verify_token(x_app_token: str = "", authorization: str = "") -> str:
         incoming = _header_token(x_app_token, authorization)
+        if not required_token:
+            return incoming or "anonymous"
         if not _tokens_match(required_token, incoming):
             raise HTTPException(status_code=401, detail="业务口令无效")
         return incoming
@@ -224,6 +257,7 @@ def create_app(
         sid = (session_id or "").strip()[:128] or token_id
         key = _device_key(token_id, sid)
         clear_task(sid, key, _next_turn(key))
+        monitor.record_cancel(session_id=sid)
         return {"ok": True, "speech": "好，这个不找了。", "main_task": ""}
 
     @app.post("/infer")
@@ -255,32 +289,40 @@ def create_app(
         if not content:
             raise HTTPException(status_code=400, detail="图片为空")
 
+        req_started = time.perf_counter()
+        image_meta = inspect_image_meta(content, image.content_type or "")
         sid = (session_id or "").strip()[:128] or token_id
         live_key = _device_key(token_id, sid)
         lock = INFER_LOCKS[live_key]
         spoken = str(spoken_text or "").strip()[:120]
         secondary = SECOND_LOCKS[live_key]
         if not spoken and (lock.locked() or secondary.locked()):
+            monitor.record_drop(reason="live_busy", mode=infer_mode, spoken_text=spoken, image_meta=image_meta, session_id=sid)
             raise HTTPException(status_code=429, detail="上一帧仍在识别中，已丢弃本帧")
         if not lock.locked() and not secondary.locked():
             VISUAL_TURNS.pop(live_key, None)
         route = route_name(lock.locked(), spoken)
         if route == "drop":
+            monitor.record_drop(reason="route_drop", mode=infer_mode, spoken_text=spoken, image_meta=image_meta, session_id=sid)
             raise HTTPException(status_code=429, detail="上一帧仍在识别中，已丢弃本帧")
         held = SECOND_LOCKS[live_key] if route == "model2" else lock
         if held.locked():
+            monitor.record_drop(reason="both_busy", mode=infer_mode, spoken_text=spoken, image_meta=image_meta, session_id=sid)
             raise HTTPException(status_code=429, detail="两路识别均忙，请稍后再说")
         await held.acquire()
+        _prune_session_maps()
         try:
             turn = _next_turn(live_key)
             previous = memory_store.get(sid)
             uid = _scoped_user(user_id, memory_key, required=False)
             topic = detail_topic(spoken)
+            cls_started = time.perf_counter()
             model_text = (
                 await asyncio.to_thread(runner.classify_utterance, spoken)
                 if spoken and not is_recall(spoken)
                 else ""
             )
+            classify_ms = int((time.perf_counter() - cls_started) * 1000) if spoken and not is_recall(spoken) else 0
             previous = memory_store.get(sid)
             understood = understand_speech(spoken, model_text)
             if topic:
@@ -368,6 +410,7 @@ def create_app(
                 memory_store.save(apply_revision(previous, revision, sid))
             tmp_path = ""
             try:
+                frame_id = ""
                 if kind == "chat":
                     if cancelled:
                         chat_speech = "好，这个不找了。"
@@ -410,6 +453,7 @@ def create_app(
                         model="chat",
                     )
                 else:
+                    frame_id = monitor.store_frame(content, image_meta)
                     with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
                         tmp.write(content)
                         tmp_path = tmp.name
@@ -510,18 +554,21 @@ def create_app(
                     remembered = apply_revision(previous, revision, sid)
                     remembered.done = bool(found) if task_spoken or found else bool(previous and previous.done)
                     memory_store.save(remembered)
+                task_sig = "watch" if kind == "watch" else f"{kind}:{revision.intent}:{revision.target or revision.main_task}"
                 if in_current_generation and turn and result.parsed is not None:
                     _remember_visual(
                         live_key,
                         route,
                         turn,
                         str(result.parsed.get("direction") or ""),
+                        task_sig=task_sig,
                     )
                 other = _other_visual(live_key, route)
+                same_task = bool(other) and (str(other.get("task_sig") or "") == task_sig)
                 conflict = bool(
                     in_current_generation
                     and result.parsed
-                    and other
+                    and same_task
                     and directions_conflict(
                         str(result.parsed.get("direction") or ""),
                         str(other.get("direction") or ""),
@@ -535,6 +582,29 @@ def create_app(
                     turn,
                     int(other.get("turn") or 0) if other else 0,
                     conflict,
+                )
+                parsed_out = result.parsed or {}
+                monitor.record_infer(
+                    status=result.status,
+                    mode=infer_mode,
+                    kind=kind,
+                    route=route,
+                    model=result.model,
+                    direction=str(parsed_out.get("direction") or ""),
+                    confidence=str(parsed_out.get("confidence") or ""),
+                    risk_level=str(parsed_out.get("risk_level") or ""),
+                    found=found,
+                    spoken_text=spoken,
+                    speech=str(parsed_out.get("speech") or parsed_out.get("action") or ""),
+                    error=result.error,
+                    total_ms=int((time.perf_counter() - req_started) * 1000),
+                    classify_ms=classify_ms,
+                    vlm_ms=result.latency_ms,
+                    usage=result.usage,
+                    image_meta=image_meta,
+                    frame_id=frame_id,
+                    session_id=sid,
+                    client=client,
                 )
                 return {
                     "status": result.status,
@@ -601,15 +671,24 @@ def create_app(
         text = str((payload or {}).get("text") or "").strip()[:200]
         if not text:
             raise HTTPException(status_code=400, detail="缺少播报文本")
+        tts_started = time.perf_counter()
         try:
             audio = await synthesize_speech(text)
         except SpeechUnavailable as exc:
+            monitor.record_tts(status="error", latency_ms=int((time.perf_counter() - tts_started) * 1000), text_len=len(text), error="unavailable")
             raise HTTPException(
                 status_code=501,
                 detail="未安装 edge-tts。可执行 pip install edge-tts，或改用微信同声传译插件。",
             ) from exc
         except SpeechFailed as exc:
+            monitor.record_tts(status="error", latency_ms=int((time.perf_counter() - tts_started) * 1000), text_len=len(text), error="failed")
             raise HTTPException(status_code=503, detail="语音合成失败") from exc
+        monitor.record_tts(
+            status="ok",
+            latency_ms=int((time.perf_counter() - tts_started) * 1000),
+            text_len=len(text),
+            audio_kb=len(audio) / 1024.0,
+        )
         return Response(content=audio, media_type="audio/mpeg")
 
     @app.post("/asr")
@@ -631,9 +710,23 @@ def create_app(
         if lock.locked():
             raise HTTPException(status_code=429, detail="上一段语音仍在识别中，请稍后重试")
         async with lock:
+            asr_started = time.perf_counter()
             try:
-                return await asr_service.transcribe(content, audio.filename or "audio.mp3")
+                out = await asr_service.transcribe(content, audio.filename or "audio.mp3")
+                monitor.record_asr(
+                    status="ok",
+                    latency_ms=int(out.get("latency_ms") or (time.perf_counter() - asr_started) * 1000),
+                    text=str(out.get("text") or ""),
+                    audio_kb=len(content) / 1024.0,
+                )
+                return out
             except Exception as exc:
+                monitor.record_asr(
+                    status="error",
+                    latency_ms=int((time.perf_counter() - asr_started) * 1000),
+                    audio_kb=len(content) / 1024.0,
+                    error=str(exc),
+                )
                 raise HTTPException(status_code=502, detail=f"语音识别失败：{exc}") from exc
 
     @app.get("/highlights")
@@ -688,7 +781,7 @@ def create_app(
         question = str(body.get("question") or "").strip()[:200]
         notes = body.get("notes") if isinstance(body.get("notes"), list) else []
         memories = texts_for_question(question, notes)
-        speech = runner.reply_from_notes(question, memories)
+        speech = await asyncio.to_thread(runner.reply_from_notes, question, memories)
         return {"speech": speech, "memories": memories, "stored_on": "phone"}
 
     @app.post("/journal/act")
@@ -706,7 +799,7 @@ def create_app(
         if looks_like_journal_question(text):
             notes = body.get("notes") if isinstance(body.get("notes"), list) else []
             memories = texts_for_question(text, notes)
-            speech = runner.reply_from_notes(text, memories)
+            speech = await asyncio.to_thread(runner.reply_from_notes, text, memories)
             return {
                 "action": "ask",
                 "heard": text,
@@ -715,6 +808,48 @@ def create_app(
                 "stored_on": "phone",
             }
         return {"action": "save", "heard": text, "speech": "已经记下。", "stored_on": "phone"}
+
+    @app.get("/monitor/summary")
+    def monitor_summary(
+        x_app_token: str = Header(default="", alias="X-App-Token"),
+        authorization: str = Header(default=""),
+    ):
+        verify_token(x_app_token, authorization)
+        return monitor.summary()
+
+    @app.get("/monitor/events")
+    def monitor_events(
+        limit: int = 50,
+        x_app_token: str = Header(default="", alias="X-App-Token"),
+        authorization: str = Header(default=""),
+    ):
+        verify_token(x_app_token, authorization)
+        return {"events": monitor.recent_events(limit=limit)}
+
+    @app.get("/monitor/frame/{frame_id}")
+    def monitor_frame(
+        frame_id: str,
+        x_app_token: str = Header(default="", alias="X-App-Token"),
+        authorization: str = Header(default=""),
+    ):
+        verify_token(x_app_token, authorization)
+        item = monitor.get_frame(frame_id)
+        if item is None:
+            raise HTTPException(status_code=404, detail="画面已过期或不存在")
+        data, media_type, _ = item
+        return Response(
+            content=data,
+            media_type=media_type,
+            headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"},
+        )
+
+    if os.path.isdir(MONITOR_DIR):
+
+        @app.get("/monitor", include_in_schema=False)
+        def monitor_entry():
+            return RedirectResponse(url="/monitor/", status_code=307)
+
+        app.mount("/monitor", StaticFiles(directory=MONITOR_DIR, html=True), name="monitor")
 
     if os.path.isdir(GLASSES_DIR):
 
@@ -807,6 +942,8 @@ def parse_args():
         default=int(os.getenv("MAX_UPLOAD_BYTES", DEFAULT_MAX_UPLOAD_BYTES)),
         type=int,
     )
+    parser.add_argument("--ssl-certfile", default=os.getenv("SSL_CERTFILE", ""))
+    parser.add_argument("--ssl-keyfile", default=os.getenv("SSL_KEYFILE", ""))
     return parser.parse_args()
 
 
@@ -826,8 +963,13 @@ if __name__ == "__main__":
         timeout=args.timeout,
     )
     runner.load()
+    run_kwargs = {}
+    if args.ssl_certfile and args.ssl_keyfile:
+        run_kwargs["ssl_certfile"] = args.ssl_certfile
+        run_kwargs["ssl_keyfile"] = args.ssl_keyfile
     uvicorn.run(
         create_app(runner, app_token=args.app_token, max_upload_bytes=args.max_upload_bytes),
         host=args.host,
         port=args.port,
+        **run_kwargs,
     )
