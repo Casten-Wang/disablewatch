@@ -18,7 +18,7 @@ from prompts import (
 )
 from services.detail import detail_speech
 from services.fusion import direction_from_text, is_uncertain_speech
-from services.reference import ROW_LEVELS, choose_reference, clean_anchor, place_clause
+from services.reference import ROW_LEVELS, choose_reference, clean_anchor, limit_form, place_clause
 from services.task_memory import detect_intent, speech_goal, _product_target
 from services.utterance import needs_live_info
 
@@ -410,8 +410,23 @@ def normalize_result(value: Dict[str, Any]) -> Dict[str, Any]:
     level = _choice(value.get("level"), ALLOWED_LEVELS)
     slot = _choice(value.get("slot"), ALLOWED_SLOTS)
     place_index = _place_index(value.get("place_index"))
+    reference_form = limit_form(
+        {
+            "reference_form": value.get("reference_form"),
+            "anchor": anchor,
+            "level": level,
+            "slot": slot,
+            "place_index": place_index,
+        }
+    )
     kind = choose_reference(
-        {"anchor": anchor, "level": level, "slot": slot, "place_index": place_index}
+        {
+            "reference_form": reference_form,
+            "anchor": anchor,
+            "level": level,
+            "slot": slot,
+            "place_index": place_index,
+        }
     )
     if kind == "surface" and level in ROW_LEVELS:
         level = "靠近你这一侧"
@@ -433,6 +448,7 @@ def normalize_result(value: Dict[str, Any]) -> Dict[str, Any]:
         "task_decision": str(value.get("task_decision") or "").strip(),
         "main_task": str(value.get("main_task") or "").strip(),
         "anchor": anchor,
+        "reference_form": reference_form,
         "level": level,
         "slot": slot,
         "place_index": place_index,
@@ -466,11 +482,12 @@ def compose_find_speech(
     level: str = "",
     slot: str = "",
     place_index: int = 0,
+    reference_form: str = "",
     risk_level: str = "",
     seen: bool = True,
     fresh: bool = False,
 ) -> str:
-    """用身体和自动选好的参照物说位置。"""
+    """用模型认出的参照物说位置。形状不在允许范围内就只说身体方向。"""
     prefix = "注意。先停一下。" if risk_level == "high" else ""
     place = place_clause(
         {
@@ -479,6 +496,7 @@ def compose_find_speech(
             "level": level,
             "slot": slot,
             "place_index": place_index,
+            "reference_form": reference_form,
         }
     )
     name = goal or "它"
@@ -576,6 +594,7 @@ def _mock_vision_result(question: str, extra_prompt: str = "") -> Dict[str, Any]
             "risk_level": "medium",
             "confidence": "medium",
             "anchor": "货架",
+            "reference_form": "排",
             "level": "手高这一层",
             "slot": "中间",
             "place_index": 0,
@@ -639,6 +658,7 @@ def humanize_search_speech(
             level=str(result.get("level") or ""),
             slot=str(result.get("slot") or ""),
             place_index=int(result.get("place_index") or 0),
+            reference_form=str(result.get("reference_form") or ""),
             risk_level=str(result.get("risk_level") or ""),
             seen=seen,
             fresh=fresh,

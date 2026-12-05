@@ -31,7 +31,14 @@ class SpeechLoopTests(unittest.TestCase):
         self.assertIn("手高这一排", shelf)
         self.assertIn("从你左手边数第2个", shelf)
         table = place_clause(
-            {"direction": "正前方", "anchor": "桌子", "level": "手高这一层", "slot": "靠左"}
+            {
+                "direction": "正前方",
+                "anchor": "桌子",
+                "reference_form": "平面",
+                "level": "手高这一层",
+                "slot": "靠左",
+                "place_index": 4,
+            }
         )
         self.assertIn("靠近你这一侧", table)
         self.assertIn("靠左", table)
@@ -48,6 +55,21 @@ class SpeechLoopTests(unittest.TestCase):
         self.assertIn("再高一排", shelf_like)
         self.assertIn("从你左手边数第3个", shelf_like)
         self.assertEqual(place_clause({"direction": "正前方", "anchor": ""}), "在你正前方")
+        named_plane = place_clause(
+            {
+                "direction": "正前方",
+                "anchor": "货架",
+                "reference_form": "平面",
+                "place_index": 3,
+                "slot": "靠右",
+            }
+        )
+        self.assertIn("靠近你这一侧", named_plane)
+        self.assertNotIn("第", named_plane)
+        dropped = place_clause(
+            {"direction": "左侧", "anchor": "冰箱", "reference_form": "无", "slot": "靠左"}
+        )
+        self.assertEqual(dropped, "在你左侧")
 
     def test_find_speech_does_not_repeat_the_search_line(self):
         first = compose_find_speech("可乐", direction="未确定", seen=False, fresh=True)

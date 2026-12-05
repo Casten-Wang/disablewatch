@@ -1,6 +1,7 @@
-"""按眼前那个东西的形状选参照，再用身体把位置说出来。
+"""模型认出参照物，软件只限定哪种说法能说出口。
 
-货架、桌子、窗子只是例子。叫得出名字、站得住、手能摸到的，都按同一套形状来说。
+名字不参与分类。模型看图后填写 reference_form：排、平面、地标、无。
+没填时，只根据它已经填上的排数、层和左右来收，不靠物体名字猜。
 """
 
 import re
@@ -20,8 +21,13 @@ ROW_LEVELS = {
 }
 SURFACE_LEVELS = {"靠近你这一侧", "靠里"}
 EMPTY_ANCHORS = {"", "空", "无", "没有", "未确定", "未知", "none", "null"}
-ROW_WORD = re.compile(r"架|柜|橱|排架|货架|层架")
-SURFACE_WORD = re.compile(r"桌|台|平面|床|沙发|几")
+FORMS = {
+    "排": "rowed",
+    "平面": "surface",
+    "地标": "landmark",
+    "无": "body",
+}
+FORM_NAME = {kind: name for name, kind in FORMS.items()}
 
 
 def clean_anchor(value: Any) -> str:
@@ -35,33 +41,27 @@ def clean_anchor(value: Any) -> str:
 
 
 def choose_reference(parsed: Dict[str, Any]) -> str:
-    """rowed 能数排和从左手边数；surface 只说近侧；landmark 用它自己的名字；都没有就只用身体方向。"""
+    """先信模型填的形状，再把不合规则的收成身体方向。"""
     data = parsed or {}
+    declared = FORMS.get(str(data.get("reference_form") or "").strip())
+    kind = declared or _from_structure(data)
     anchor = clean_anchor(data.get("anchor"))
     level = str(data.get("level") or "").strip()
-    try:
-        index = int(data.get("place_index") or 0)
-    except (TypeError, ValueError):
-        index = 0
-    if not anchor and level not in ROW_LEVELS and level not in SURFACE_LEVELS and not (1 <= index <= 6):
+    slot = str(data.get("slot") or "").strip()
+    has_place = bool(anchor) or _row_structure(data) or level in SURFACE_LEVELS or slot in SLOTS
+    if kind == "landmark" and not anchor:
         return "body"
-    rowed = bool(ROW_WORD.search(anchor))
-    surface = bool(SURFACE_WORD.search(anchor))
-    if surface and not rowed:
-        return "surface"
-    if rowed or (1 <= index <= 6 and not surface):
-        return "rowed"
-    if level in SURFACE_LEVELS:
-        return "surface"
-    if anchor:
-        return "landmark"
-    if level in ROW_LEVELS:
-        return "rowed"
-    return "body"
+    if kind != "body" and not has_place:
+        return "body"
+    return kind
+
+
+def limit_form(parsed: Dict[str, Any]) -> str:
+    return FORM_NAME[choose_reference(parsed)]
 
 
 def place_clause(parsed: Dict[str, Any]) -> str:
-    """一句里的位置。不说「旁边有什么」。名字用眼前这个东西自己的名字。"""
+    """一句里的位置。不说「旁边有什么」。名字用模型认出的那个。"""
     data = parsed or {}
     kind = choose_reference(data)
     direction = str(data.get("direction") or "")
@@ -89,3 +89,23 @@ def place_clause(parsed: Dict[str, Any]) -> str:
         holder = f"{face}的{anchor}" if face else anchor
         return "，".join(part for part in (holder, side) if part)
     return face
+
+
+def _row_structure(data: Dict[str, Any]) -> bool:
+    level = str(data.get("level") or "").strip()
+    try:
+        index = int(data.get("place_index") or 0)
+    except (TypeError, ValueError):
+        index = 0
+    return level in ROW_LEVELS or 1 <= index <= 6
+
+
+def _from_structure(data: Dict[str, Any]) -> str:
+    level = str(data.get("level") or "").strip()
+    if _row_structure(data):
+        return "rowed"
+    if level in SURFACE_LEVELS:
+        return "surface"
+    if clean_anchor(data.get("anchor")):
+        return "landmark"
+    return "body"
