@@ -18,7 +18,7 @@ from prompts import (
 )
 from services.detail import detail_speech
 from services.fusion import direction_from_text, is_uncertain_speech
-from services.reference import place_clause
+from services.reference import ROW_LEVELS, choose_reference, clean_anchor, place_clause
 from services.task_memory import detect_intent, speech_goal, _product_target
 from services.utterance import needs_live_info
 
@@ -406,13 +406,16 @@ def normalize_result(value: Dict[str, Any]) -> Dict[str, Any]:
         if not action.startswith("注意"):
             action = f"{warning}{action}"
 
-    anchor = _choice(value.get("anchor"), ALLOWED_ANCHORS)
+    anchor = clean_anchor(value.get("anchor"))
     level = _choice(value.get("level"), ALLOWED_LEVELS)
     slot = _choice(value.get("slot"), ALLOWED_SLOTS)
-    if anchor in {"桌子", "台面", "平面"} and level in {"手高这一层", "再高一层", "再矮一层", "最上面", "最下面"}:
-        level = "靠近你这一侧"
     place_index = _place_index(value.get("place_index"))
-    if anchor not in {"货架", "柜子"}:
+    kind = choose_reference(
+        {"anchor": anchor, "level": level, "slot": slot, "place_index": place_index}
+    )
+    if kind == "surface" and level in ROW_LEVELS:
+        level = "靠近你这一侧"
+    if kind != "rowed":
         place_index = 0
 
     return {
@@ -436,7 +439,6 @@ def normalize_result(value: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
-ALLOWED_ANCHORS = {"货架", "柜子", "桌子", "台面", "平面", "窗子", "窗户", "窗"}
 ALLOWED_LEVELS = {"手高这一层", "再高一层", "再矮一层", "最上面", "最下面", "靠近你这一侧", "靠里"}
 ALLOWED_SLOTS = {"最左", "靠左", "中间", "靠右", "最右"}
 

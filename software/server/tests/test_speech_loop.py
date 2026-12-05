@@ -38,6 +38,15 @@ class SpeechLoopTests(unittest.TestCase):
         self.assertNotIn("第", table)
         window = place_clause({"direction": "左侧", "anchor": "窗子", "slot": "靠右"})
         self.assertEqual(window, "在你左侧的窗子，靠右")
+        fridge = place_clause({"direction": "右前方", "anchor": "冰箱", "slot": "靠左"})
+        self.assertEqual(fridge, "在你右前方的冰箱，靠左")
+        self.assertNotIn("旁边", fridge)
+        shelf_like = place_clause(
+            {"direction": "正前方", "anchor": "书架", "level": "再高一层", "place_index": 3}
+        )
+        self.assertIn("书架", shelf_like)
+        self.assertIn("再高一排", shelf_like)
+        self.assertIn("从你左手边数第3个", shelf_like)
         self.assertEqual(place_clause({"direction": "正前方", "anchor": ""}), "在你正前方")
 
     def test_find_speech_does_not_repeat_the_search_line(self):
@@ -69,6 +78,21 @@ class SpeechLoopTests(unittest.TestCase):
         self.assertNotIn("再问", hit)
         risk = detail_speech("保质期", {"direction": "未确定", "risk_level": "high"})
         self.assertTrue(risk.startswith("注意。先停一下。"))
+        self.assertEqual(detail_topic("帮我找可乐"), "")
+        self.assertEqual(detail_topic("今天天气怎么样"), "")
+        self.assertEqual(detail_topic("开口朝哪"), "开口朝哪")
+        self.assertEqual(detail_topic("这个甜不甜"), "甜不甜")
+        opening = detail_speech("开口朝哪", {"direction": "正前方", "anchor": "冰箱", "text_reading": ""})
+        self.assertIn("没看清", opening)
+        self.assertIn("再问我一次", opening)
+        sweet = detail_speech("甜不甜", {"direction": "正前方", "anchor": "瓶子", "text_reading": "不甜"})
+        self.assertIn("不甜", sweet)
+        self.assertNotIn("再问", sweet)
+        unsure = detail_speech(
+            "配料",
+            {"direction": "正前方", "anchor": "瓶子", "text_reading": "", "confidence": "low"},
+        )
+        self.assertIn("留在正前方", unsure)
 
     def test_second_sentence_routes_to_model2(self):
         self.assertEqual(route_name(False, "找可乐"), "model1")
