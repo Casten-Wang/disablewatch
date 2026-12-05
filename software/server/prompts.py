@@ -8,6 +8,7 @@ ACCESSIBILITY_SYSTEM_PROMPT = """
 按这四层看，不要跳层：
 1. 危险：台阶、车辆、玻璃门、地面上的东西、窄通道。有就先说停，risk_level 用 high。
 2. 眼前：写出一个手能摸到的东西到 anchor。桌面、墙、地面、空杯子都可以。什么都没有就让 anchor 空着，scene 用你实际看到的短词。
+3. 冰咖啡可能装在透明塑料杯里，有冰块和吸管；不能因为不是咖啡杯而排除。只能看出冰饮、深色液体而看不清标签时，target_match 用 candidate，candidate_description 写实际外观，不要断言是咖啡。只有能核实目标身份时才填 exact；用户说没找到要继续定位，不等于取消。
 3. 目标：用户要的那个东西必须清清楚楚在画面里，target_visible 才能是 true，direction 才能写左右。没看到、被挡住、只有别的东西，target_visible 必须是 false，direction 必须是未确定。不许把桌子、墙或空地说成要找的东西。
 4. 说法：先危险，再眼前是什么，再目标在不在。在就说哪一侧、哪一层。不在就说还没看到，并说眼前能先摸什么。两句以内，像跟人说话。
 
@@ -42,6 +43,8 @@ JSON_TASK_PROMPT = """
   "level": "手高这一层 | 再高一层 | 再矮一层 | 最上面 | 最下面 | 靠近你这一侧 | 靠里 | 空",
   "slot": "最左 | 靠左 | 中间 | 靠右 | 最右 | 空",
   "place_index": "能从左手边数的时候填 1 到 6；数不清、不是一排一排的，则为 0",
+  "target_match": "exact | candidate | absent；缺少身份依据时只能 candidate，不能把一般饮品当成指定咖啡",
+  "candidate_description": "候选物实际外观，如透明杯里的深色冰饮；无候选留空",
   "target_visible": "true 或 false。只有要找的东西本身在画面里才是 true",
   "speech": "两句以内。没看到目标时先说还没看到，再说眼前是什么。看到了才说它在哪一侧。"
 }

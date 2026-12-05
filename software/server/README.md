@@ -279,3 +279,17 @@ scripts/                # Windows/Linux 启动脚本
 ## MCP 接口
 
 `/mcp` 提供看图、文字答疑和取消寻找工具。调用者使用独立 MCP 访问令牌，模型 Key 留在服务器；默认关闭。配置、客户端示例与验证范围见 [MCP.md](MCP.md)。
+
+
+### 寻找与确认闭环
+
+寻找语料和助手短句维护在 `services/search_dialogue.py`。识别与任务完成分开：
+
+- `target_match=candidate`：有相似候选（如透明杯深色冰饮），明确说明尚不能确认咖啡，提示核对杯身标签。
+- `target_visible=true`、`target_match=exact`、方向和置信度达标：`task.stage=located`，保留目标，询问用户是否找到。
+- 用户说“找到了／拿到了／就是这杯”：`task.stage=completed`、`task.completed=true`、`task.found=true`，才结束寻找。
+- 用户说“还是没找到／在哪里”：保留原目标重新定位，完成后也可恢复。“不是这个”排除当前候选。“不找了”仍取消。
+
+`task.found` 和 `decision=done` 表示用户确认完成；视觉定位使用 `task.located` 和 `decision=located`。客户端不得用“看到桌子”或方向单独推断完成。新增识别字段缺失时保守继续寻找。双通道迟到回复和安全否决仍优先于定位，不沿用旧帧方向补全未确认目标。
+
+低延迟模型候选：豆包 Seed 2.0 Mini（`doubao-seed-2-0-mini-260428`），关闭深度思考；需用同一批场景测端到端 P50/P95、误认率和漏认率后再替换线上默认模型。本次未更改线上模型或密钥。

@@ -40,6 +40,7 @@ from services.long_memory import (
     scrub_speech,
 )
 from services.monitor import MonitorStore, inspect_image_meta
+from services.search_dialogue import search_control, search_stage, stage_speech, spoken_goal, REPLIES
 from services.sensing import band_from_tof_mm, object_found
 from services.task_memory import (
     TaskMemory,
@@ -324,16 +325,20 @@ def create_app(
                 chat_turns.begin(live_key, spoken, turn)
             previous = memory_store.get(sid)
             uid = _scoped_user(user_id, memory_key, required=False)
-            topic = detail_topic(spoken)
+            control = search_control(spoken, previous)
+            topic = "" if control else detail_topic(spoken)
             cls_started = time.perf_counter()
             model_text = (
                 await asyncio.to_thread(runner.classify_utterance, spoken)
-                if spoken and not is_recall(spoken) and not has_explicit_intent(spoken)
+                if spoken and not control and not is_recall(spoken) and not has_explicit_intent(spoken)
                 else ""
             )
-            classify_ms = int((time.perf_counter() - cls_started) * 1000) if spoken and not is_recall(spoken) else 0
+            classify_ms = int((time.perf_counter() - cls_started) * 1000) if spoken and not control and not is_recall(spoken) else 0
             previous = memory_store.get(sid)
             understood = understand_speech(spoken, model_text)
+            if control:
+                understood = {"kind": "chat" if control == "complete" else "task",
+                    "intent": previous.intent, "source": "rule", "label": "寻找确认", "summary": ""}
             if topic:
                 understood = dict(understood)
                 understood["kind"] = "task"
@@ -421,7 +426,9 @@ def create_app(
             try:
                 frame_id = ""
                 if kind == "chat":
-                    if cancelled:
+                    if control == "complete":
+                        chat_speech = REPLIES["complete"].format(goal=spoken_goal(previous.target))
+                    elif cancelled:
                         chat_speech = "好，这个不找了。"
                     elif is_negation(spoken):
                         chat_speech = "先停一下，这个先不找。"
@@ -489,6 +496,9 @@ def create_app(
                 if kind == "watch" and result.parsed:
                     result.parsed["main_task"] = ""
                     result.parsed["intent"] = result.parsed.get("intent") or "general_help"
+                rejected_candidate = control == "retry" and spoken in {"不是这个", "不是这杯", "找错了"}
+                if rejected_candidate and result.parsed:
+                    result.parsed.update(target_visible=False, target_match="absent", direction="未确定")
                 if result.parsed and kind in {"task", "watch"}:
                     result.parsed = humanize_search_speech(
                         result.parsed,
@@ -609,11 +619,23 @@ def create_app(
                     result.raw_answer = ""
                 # Commit completion and stabilization only after every safety gate.
                 found = bool(result.parsed) and kind == "task" and not topic and object_found(result.parsed, revision.intent)
+                completed = control == "complete"
+                stage = "completed" if completed else (search_stage(result.parsed or {}, revision.intent) if kind == "task" and not topic else "")
+                if completed and current:
+                    previous.done = True
+                    previous.search_status = "completed"
+                    memory_store.save(previous)
+                if kind == "task" and revision.intent in {"find_product", "find_entrance", "find_cashier"} and not topic and result.parsed and safety.get("approved") is not False:
+                    result.parsed["speech"] = stage_speech(result.parsed, revision.target, stage)
+                    if rejected_candidate:
+                        result.parsed["speech"] = "好，这个先排除，我继续帮你找。"
+                    result.parsed["action"] = result.parsed["speech"]
                 if found:
-                    result.parsed["task_decision"] = "done"
+                    result.parsed["task_decision"] = "located"
                 if current and kind == "task" and (task_spoken or revision.main_task):
                     remembered = apply_revision(previous, revision, sid)
-                    remembered.done = bool(found) if task_spoken or found else bool(previous and previous.done)
+                    remembered.done = False
+                    remembered.search_status = stage or "searching"
                     memory_store.save(remembered)
                 if current and infer_mode == "live" and kind in {"task", "watch"} and result.parsed:
                     LIVE_LAST[live_key] = {
@@ -663,7 +685,7 @@ def create_app(
                     },
                     "sensors": {
                         "camera": (not model_stop) and kind in {"task", "watch"},
-                        "tof": (not model_stop) and kind == "task" and not found,
+                        "tof": (not model_stop) and kind == "task" and not completed,
                     },
                     "speak": in_current_generation and speak and (current or conflict),
                     "state_current": current,
@@ -684,10 +706,13 @@ def create_app(
                     },
                     "task": {
                         "session_id": sid,
-                        "decision": "watch" if kind == "watch" else ("done" if found else revision.decision),
-                        "found": found,
+                        "decision": "watch" if kind == "watch" else ("done" if completed else ("located" if found else revision.decision)),
+                        "found": completed,
+                        "located": found,
+                        "stage": stage,
+                        "completed": completed,
                         "reason": "没有寻找任务，继续看眼前" if kind == "watch" else revision.reason,
-                        "main_task": "" if kind == "watch" or found else revision.main_task,
+                        "main_task": "" if kind == "watch" or completed else revision.main_task,
                         "intent": "general_help" if kind == "watch" else revision.intent,
                         "question": question_used,
                         "spoken_text": spoken,
