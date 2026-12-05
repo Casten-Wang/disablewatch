@@ -9,6 +9,7 @@ import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.nio.charset.StandardCharsets
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.concurrent.thread
 
@@ -23,6 +24,8 @@ class HubServer(
     private val lock = Any()
     private var server: ServerSocket? = null
     private var latest: ByteArray? = null
+    private var latestAt = 0L
+    private var frameVersion = 0L
     private var tofMm = 0
     private var tofAt = 0L
     private var pendingSpoken = ""
@@ -99,9 +102,20 @@ class HubServer(
             val method = request.getOrElse(0) { "" }
             val path = request.getOrElse(1) { "/" }.substringBefore("?")
             val headers = parseHeaders(lines.drop(1))
+            val host = headers["host"]
+            val localBrowser = client.inetAddress.isLoopbackAddress &&
+                (host == "localhost:$PORT" || host == "127.0.0.1:$PORT" || host == "[::1]:$PORT")
+            val browserWrite = localBrowser && headers["x-seenext-web"] == "1"
             val length = headers["content-length"]?.toIntOrNull() ?: 0
-            val body = if (length > 0) readExact(input, length) else ByteArray(0)
-            val response = route(method, path, body, headers["content-type"].orEmpty())
+            val response = when {
+                path == "/preview" && !localBrowser -> text(404, "找不到")
+                (path == "/precise" || path == "/transcribe") && !browserWrite -> text(404, "找不到")
+                length > MAX_BODY_BYTES -> text(413, "请求过大")
+                method == "GET" && path == "/preview" -> preview(headers["if-none-match"])
+                method == "POST" && path == "/precise" -> precise(readExact(input, length.coerceAtLeast(0)))
+                method == "POST" && path == "/transcribe" -> transcribe(readExact(input, length.coerceAtLeast(0)))
+                else -> route(method, path, readExact(input, length.coerceAtLeast(0)), headers["content-type"].orEmpty())
+            }
             BufferedOutputStream(client.getOutputStream()).use { out ->
                 out.write(response)
                 out.flush()
@@ -128,6 +142,8 @@ class HubServer(
         if (jpeg.size > MAX_JPEG_BYTES) return text(400, "图片太大")
         val action = synchronized(lock) {
             latest = jpeg
+            latestAt = System.nanoTime()
+            frameVersion++
             val spoken = pendingSpoken
             val decision = FrameRules.frameAction(inflight > 0, spoken.isNotEmpty(), cameraOn)
             if (decision == FrameRules.DROP) return@synchronized FrameRules.DROP
@@ -152,20 +168,70 @@ class HubServer(
             ""
         }
         if (spoken.isEmpty()) return json(400, """{"error":"没听清"}""")
-        val result = synchronized(lock) {
+        return synchronized(lock) {
             val jpeg = latest
             if (jpeg == null) {
                 pendingSpoken = spoken
-                "no-frame"
+                json(409, """{"error":"还没看到画面"}""")
             } else {
                 inflight += 1
                 thread(name = "hub-infer") { infer(jpeg, spoken, "precise") }
-                "forward"
+                json(202, """{"status":"forward"}""")
             }
         }
-        return when (result) {
-            "no-frame" -> json(409, """{"error":"还没看到画面"}""")
-            else -> json(202, """{"status":"forward"}""")
+    }
+
+    // Call under lock so the frame, its timestamp and version always agree.
+    private fun freshFrame(): ByteArray? =
+        latest?.takeIf { TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - latestAt) <= FRAME_MAX_AGE_MS }
+
+    private fun noFreshFrame() = json(409, """{"error":"还没有新的眼镜画面，请检查连接。"}""")
+
+    private fun preview(ifNoneMatch: String?): ByteArray = synchronized(lock) {
+        val jpeg = freshFrame() ?: return@synchronized bytesResponse(
+            204, "image/jpeg", ByteArray(0), mapOf("Cache-Control" to "no-store"),
+        )
+        val tag = "\"$sessionId-$frameVersion\""
+        val headers = mapOf("Cache-Control" to "no-store", "ETag" to tag)
+        if (ifNoneMatch == tag) bytesResponse(304, "image/jpeg", ByteArray(0), headers)
+        else bytesResponse(200, "image/jpeg", jpeg, headers)
+    }
+
+    private fun precise(body: ByteArray): ByteArray {
+        val spoken = try {
+            if (body.isEmpty()) "" else JSONObject(String(body, StandardCharsets.UTF_8)).optString("spoken_text").trim()
+        } catch (_: Exception) {
+            return json(400, """{"error":"没有收到有效的识别请求。"}""")
+        }
+        val jpeg = synchronized(lock) {
+            val frame = freshFrame() ?: return noFreshFrame()
+            if (spoken.isEmpty() && inflight > 0) {
+                return json(429, """{"error":"上一段还在识别，请稍后再试。"}""")
+            }
+            inflight++
+            frame
+        }
+        return json(200, infer(jpeg, spoken, "precise") ?: "{}")
+    }
+
+    private fun transcribe(wav: ByteArray): ByteArray {
+        if (wav.size <= 44 || wav.size > MAX_AUDIO_BYTES ||
+            String(wav, 0, 4, StandardCharsets.US_ASCII) != "RIFF" ||
+            String(wav, 8, 4, StandardCharsets.US_ASCII) != "WAVE"
+        ) {
+            return json(400, """{"error":"录音无效，请再说一次。"}""")
+        }
+        return try {
+            val text = if (cloudBase.startsWith("http")) {
+                CloudGateway.transcribe(cloudBase, appToken, wav)
+            } else {
+                Xiaomi.transcribe(apiKey, wav)
+            }
+            if (text.isBlank()) json(400, """{"error":"没听清，请再说一次。"}""")
+            else json(200, JSONObject().put("text", text).toString())
+        } catch (error: Exception) {
+            val message = if (error is IllegalStateException) error.message else null
+            json(502, JSONObject().put("error", message ?: "语音服务未连接，请再试一次。").toString())
         }
     }
 
@@ -201,41 +267,55 @@ class HubServer(
         return FrameRules.freshTofMm(reading.first, reading.second)
     }
 
-    private fun infer(jpeg: ByteArray, spoken: String, useMode: String) {
+    private fun infer(jpeg: ByteArray, spoken: String, useMode: String): String? {
         try {
             val payload = postInfer(jpeg, spoken, useMode)
-            if (payload.isEmpty()) return
+            if (payload.isEmpty()) {
+                if (useMode == "precise") throw IllegalStateException("识别服务正忙，请稍后再试。")
+                return null
+            }
             val root = JSONObject(payload)
             val result = root.optJSONObject("result")
             val task = root.optJSONObject("task")
             val sensors = root.optJSONObject("sensors")
             val nextSpeech = result?.optString("speech").orEmpty().ifEmpty { result?.optString("action").orEmpty() }
             val allow = if (root.has("speak")) root.optBoolean("speak") else true
+            val nextDecision = task?.optString("decision").orEmpty()
+            val nextTask = task?.optString("main_task").orEmpty()
+            val nextRisk = result?.optString("risk_level").orEmpty()
+            val nextDirection = result?.optString("direction").orEmpty()
             val nextError = if (root.optString("status") == "error") root.optString("error") else ""
-            synchronized(lock) {
+            val snapshot = synchronized(lock) {
                 speak = allow
                 if (root.optBoolean("state_current", true)) {
-                    decision = task?.optString("decision").orEmpty()
-                    mainTask = task?.optString("main_task").orEmpty()
-                    risk = result?.optString("risk_level").orEmpty()
-                    direction = result?.optString("direction").orEmpty()
+                    decision = nextDecision
+                    mainTask = nextTask
+                    risk = nextRisk
+                    direction = nextDirection
                     mode = useMode
                     error = nextError
                     if (sensors != null && sensors.has("camera")) cameraOn = sensors.optBoolean("camera")
                 }
                 seq += 1
-                if (allow && nextSpeech.isNotEmpty()) speech = nextSpeech
+                speech = if (allow) nextSpeech else ""
+                resultJson(
+                    useMode, allow, nextSpeech, nextDecision, nextTask, nextRisk, nextDirection, nextError,
+                )
             }
             onStatus(if (nextError.isNotEmpty()) nextError else nextSpeech.ifEmpty { "这一帧没有要说的话" })
+            return snapshot
         } catch (error: Exception) {
             val message = error.message ?: "识别失败"
-            synchronized(lock) {
+            val snapshot = synchronized(lock) {
                 seq += 1
                 mode = useMode
+                speak = false
                 this.error = message
                 speech = ""
+                resultJson(useMode, false, "", "", "", "", "", message)
             }
             onStatus(message)
+            return snapshot
         } finally {
             var follow: Triple<ByteArray, String, String>? = null
             synchronized(lock) {
@@ -257,25 +337,29 @@ class HubServer(
         if (cloudBase.startsWith("http")) {
             return CloudGateway.post(cloudBase, appToken, jpeg, spoken, useMode, currentTofField(), sessionId)
         }
-        if (spoken.isEmpty()) return ""
-        return Xiaomi.look(apiKey, jpeg, spoken, currentTofField())
+        if (spoken.isEmpty() && useMode != "precise") return ""
+        val question = spoken.ifEmpty { synchronized(lock) { mainTask }.ifEmpty { "请描述眼前的物品。" } }
+        return Xiaomi.look(apiKey, jpeg, question, currentTofField())
     }
 
     private fun speechJson(): String {
-        synchronized(lock) {
-            return JSONObject()
-                .put("seq", seq)
-                .put("mode", mode)
-                .put("speak", speak)
-                .put("speech", speech)
-                .put("decision", decision)
-                .put("main_task", mainTask)
-                .put("risk_level", risk)
-                .put("direction", direction)
-                .put("error", error)
-                .toString()
-        }
+        return synchronized(lock) { resultJson(mode, speak, speech, decision, mainTask, risk, direction, error) }
     }
+
+    private fun resultJson(
+        mode: String, speak: Boolean, speech: String, decision: String, mainTask: String,
+        risk: String, direction: String, error: String,
+    ): String = JSONObject()
+        .put("seq", seq)
+        .put("mode", mode)
+        .put("speak", speak)
+        .put("speech", speech)
+        .put("decision", decision)
+        .put("main_task", mainTask)
+        .put("risk_level", risk)
+        .put("direction", direction)
+        .put("error", error)
+        .toString()
 
     private fun asset(name: String, contentType: String): ByteArray {
         val bytes = assets.open(name).use { it.readBytes() }
@@ -365,18 +449,28 @@ class HubServer(
 
     private fun empty(code: Int) = bytesResponse(code, "text/plain", ByteArray(0))
 
-    private fun bytesResponse(code: Int, contentType: String, body: ByteArray): ByteArray {
+    private fun bytesResponse(
+        code: Int,
+        contentType: String,
+        body: ByteArray,
+        headers: Map<String, String> = emptyMap(),
+    ): ByteArray {
         val reason = when (code) {
             200 -> "OK"
             202 -> "Accepted"
             204 -> "No Content"
+            304 -> "Not Modified"
             400 -> "Bad Request"
             404 -> "Not Found"
             409 -> "Conflict"
+            413 -> "Content Too Large"
             429 -> "Too Many Requests"
+            502 -> "Bad Gateway"
             else -> "OK"
         }
-        val head = "HTTP/1.1 $code $reason\r\nContent-Type: $contentType\r\nContent-Length: ${body.size}\r\nConnection: close\r\n\r\n"
+        val extra = headers.entries.joinToString("") { "${it.key}: ${it.value}\r\n" }
+        val length = if (code == 204 || code == 304) "" else "Content-Length: ${body.size}\r\n"
+        val head = "HTTP/1.1 $code $reason\r\nContent-Type: $contentType\r\n$length${extra}Connection: close\r\n\r\n"
         val headBytes = head.toByteArray(StandardCharsets.ISO_8859_1)
         return headBytes + body
     }
@@ -384,5 +478,8 @@ class HubServer(
     companion object {
         const val PORT = 8788
         const val MAX_JPEG_BYTES = 2_000_000
+        const val FRAME_MAX_AGE_MS = 8_000L
+        const val MAX_AUDIO_BYTES = 1_100_000
+        const val MAX_BODY_BYTES = MAX_JPEG_BYTES + 32_768
     }
 }

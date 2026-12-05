@@ -1,51 +1,131 @@
 :root {
   color-scheme: dark;
-  font-family: "Segoe UI", "PingFang SC", sans-serif;
+  font-family: "Instrument Sans", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
+  color: #fff;
+  background: #170e26;
 }
 
-body {
-  margin: 0;
-  min-height: 100vh;
-  background: #070b14;
-  color: #f4f7fb;
+*, *::before, *::after { box-sizing: border-box; }
+body, h1, h2, p { margin: 0; }
+button, input { font: inherit; }
+button { cursor: pointer; }
+[hidden] { display: none !important; }
+.sr-only {
+  position: absolute;
+  inline-size: 1px;
+  block-size: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
 
-main {
-  min-height: 100vh;
-  display: flex;
-  flex-direction: column;
-  justify-content: flex-end;
-  gap: 16px;
-  padding: 24px 20px 32px;
-  box-sizing: border-box;
+.viewfinder {
+  --side: max(1rem, min(5.6vw, 2rem));
+  position: relative;
+  isolation: isolate;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  min-block-size: 100vh;
+  min-block-size: 100svh;
+  padding: max(.65rem, env(safe-area-inset-top)) max(var(--side), env(safe-area-inset-right))
+    max(1rem, env(safe-area-inset-bottom)) max(var(--side), env(safe-area-inset-left));
 }
 
-.speech,
-.finding,
-.safety {
-  margin: 0;
+.camera { position: absolute; z-index: -1; inset: 0; background: #170e26; }
+.camera::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(180deg, #130b26a8 0%, transparent 17% 55%, #180e307a 83%, #120a25e6 100%);
 }
-
+.camera img { inline-size: 100%; block-size: 100%; object-fit: cover; }
+.toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .5rem; }
+.badge, .settings-button, .speech {
+  padding: .45em .77em;
+  border: 1px solid #d7c7ed;
+  border-radius: 999px;
+  background: #211432;
+  color: #fff;
+  font-size: 1rem;
+  font-weight: 750;
+  line-height: 1.3;
+}
+.settings-button { margin-inline-start: auto; min-block-size: 2.75rem; }
+.settings-button span { font-family: "Segoe UI Symbol", sans-serif; }
+.actions {
+  display: grid;
+  grid-row: 3;
+  justify-self: center;
+  gap: clamp(.65rem, 2vw, .95rem);
+  inline-size: min(100%, 29rem);
+  padding-block-start: .5rem;
+}
 .speech {
-  font-size: 1.35rem;
-  line-height: 1.45;
+  justify-self: center;
+  max-inline-size: 100%;
+  border-radius: .85rem;
+  text-align: center;
+  overflow-wrap: anywhere;
+  font-size: 1.125rem;
 }
-
-.finding,
-.safety {
-  color: #b7c0ce;
+.speech:empty { display: none; }
+.action {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: .52em;
+  min-block-size: 4.75rem;
+  padding: .55em .75em;
+  border: 2px solid;
+  border-radius: 999px;
+  text-align: center;
+  font-size: clamp(1.55rem, 6.7vw, 2rem);
+  font-weight: 850;
+  line-height: 1.3;
+  position: relative;
 }
-
-button {
-  min-height: 88px;
-  border: 0;
-  border-radius: 18px;
-  background: #d7e4ff;
-  color: #10203a;
-  font-size: 1.4rem;
-  font-weight: 700;
+.voice { min-block-size: 5.75rem; background: #e8d6ff; color: #351d51; border-color: #e8d6ff; }
+.precise { background: #2a1845; color: #fff; border-color: #d4b6ff; }
+#talk-btn { touch-action: pinch-zoom; user-select: none; -webkit-touch-callout: none; }
+button:focus-visible, input:focus-visible { outline: 3px solid #fff; outline-offset: 3px; box-shadow: 0 0 0 9px #10091a; }
+.action:is([aria-pressed="true"], [aria-busy="true"])::after {
+  content: "";
+  position: absolute;
+  inset: 3px;
+  border: 2px dashed currentColor;
+  border-radius: inherit;
+  pointer-events: none;
 }
+.icon { position: relative; display: inline-block; flex: 0 0 auto; inline-size: 1.15em; block-size: 1.15em; }
+.icon::before, .icon::after, .mic i::before, .mic i::after { content: ""; position: absolute; }
+.mic::before { inset: .02em .37em .38em; border: .087em solid; border-radius: .26em; }
+.mic::after { inset: .39em .18em .21em; border: .087em solid; border-top: 0; border-radius: 0 0 .42em .42em; }
+.mic i::before { inset: .84em .53em .07em; background: currentColor; }
+.mic i::after { inset: auto .29em .025em; block-size: .085em; background: currentColor; border-radius: 1em; }
+.target::before { inset: .09em; border: .09em solid; border-radius: 50%; }
+.target::after { inset: .42em; border: .085em solid; border-radius: 50%; }
 
-button.holding {
-  background: #8eb0ff;
+dialog {
+  inline-size: min(23rem, calc(100% - 2rem));
+  max-block-size: calc(100% - 2rem);
+  padding: 1.25rem;
+  border: 2px solid #d7c7ed;
+  border-radius: 1.1rem;
+  background: #211432;
+  color: #fff;
+}
+dialog::backdrop { background: #110a1bd9; }
+dialog h2 { font-size: 1.55rem; }
+dialog p { margin-block-start: .55rem; color: #f3e9ff; line-height: 1.55; }
+dialog form { margin-block-start: 1rem; }
+dialog .action { inline-size: 100%; min-block-size: 2.75rem; font-size: 1.1rem; }
+.setting { display: flex; align-items: center; gap: .55rem; min-block-size: 2.75rem; font-size: 1.125rem; font-weight: 750; }
+.setting input { flex: 0 0 auto; inline-size: 1.4rem; block-size: 1.4rem; margin: 0; accent-color: #e8d6ff; }
+
+@media (max-height: 420px) {
+  .action { min-block-size: 3.7rem; }
+}
+@media (forced-colors: active) {
+  button { border: 2px solid ButtonText; }
+  button:focus-visible, input:focus-visible { outline-color: Highlight; box-shadow: none; }
 }

@@ -1,19 +1,44 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="zh-CN">
   <head>
-    <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-    <meta name="theme-color" content="#070b14" />
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+    <meta name="theme-color" content="#170e26">
     <title>看见下一步</title>
-    <link rel="stylesheet" href="/speaker.css" />
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="/speaker.css">
+    <script src="/speaker.js" defer></script>
   </head>
   <body>
-    <main>
-      <p id="speech" class="speech" role="status" aria-live="assertive">按住说话。停一下就送出这一句。</p>
-      <p id="finding" class="finding">正在找：还没有</p>
-      <button id="talk-btn" type="button">按住说话</button>
-      <p class="safety">手杖照常用。过马路别靠我。</p>
+    <main class="viewfinder">
+      <h1 class="sr-only">看见下一步</h1>
+      <div class="camera" aria-hidden="true">
+        <img id="preview" alt="" hidden>
+      </div>
+      <header class="toolbar">
+        <p id="camera-state" class="badge" role="status">等待眼镜画面</p>
+        <button id="open-settings" class="settings-button" type="button" aria-haspopup="dialog" aria-controls="settings">
+          <span aria-hidden="true">⚙</span> 设置
+        </button>
+      </header>
+      <div class="actions">
+        <p id="speech" class="speech" role="status" aria-atomic="true"></p>
+        <p id="talk-help" class="sr-only">触屏或空格键按住，松开提交。读屏或回车键可以激活一次开始，再激活一次提交。</p>
+        <button id="talk-btn" class="action voice" type="button" aria-pressed="false" aria-describedby="talk-help">
+          <span class="icon mic" aria-hidden="true"><i></i></span> <span>按住说话</span>
+        </button>
+        <button id="precise-btn" class="action precise" type="button">
+          <span class="icon target" aria-hidden="true"></span> <span>精准寻找</span>
+        </button>
+      </div>
+      <noscript><p>请开启浏览器的 JavaScript。</p></noscript>
     </main>
-    <script src="/speaker.js"></script>
+    <dialog id="settings" aria-labelledby="settings-title">
+      <h2 id="settings-title">设置</h2>
+      <label class="setting"><input id="announce" type="checkbox" checked> 自动播报</label>
+      <p>使用读屏时，可关闭自动播报。画面由眼镜摄像头提供，云端地址和业务口令在 Android 应用中填写。</p>
+      <p>本功能只提供环境信息辅助。手杖照常使用。过马路请使用可靠的辅助方式。</p>
+      <form method="dialog"><button class="action voice" type="submit">关闭</button></form>
+    </dialog>
   </body>
 </html>
