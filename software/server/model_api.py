@@ -146,7 +146,10 @@ class OpenAICompatibleVisionClient:
                     "content": [
                         {
                             "type": "image_url",
-                            "image_url": {"url": f"data:{mime_type};base64,{image_data}"},
+                            "image_url": {
+                                "url": f"data:{mime_type};base64,{image_data}",
+                                "detail": "high",
+                            },
                         },
                         {"type": "text", "text": prompt},
                     ],
@@ -186,8 +189,13 @@ class OpenAICompatibleVisionClient:
             "model": profile.model,
             "messages": [{"role": "user", "content": prompt}],
             "temperature": 0.4 if tools else 0,
-            "max_completion_tokens": profile.max_tokens,
         }
+        if "max_tokens" in profile.extra_body:
+            payload["max_tokens"] = profile.max_tokens
+        else:
+            payload["max_completion_tokens"] = profile.max_tokens
+        if profile.extra_body.get("enable_thinking") is False:
+            payload["enable_thinking"] = False
         if tools:
             payload["tools"] = tools
             payload["tool_choice"] = "auto"
@@ -229,9 +237,9 @@ class OpenAICompatibleVisionClient:
         headers = {"Content-Type": "application/json", "Accept": "application/json"}
         headers.update(profile.headers)
         if profile.api_key:
-            # MiMo accepts either api-key or Authorization: Bearer.
             headers.setdefault("Authorization", f"Bearer {profile.api_key}")
-            headers.setdefault("api-key", profile.api_key)
+            if "xiaomimimo.com" in profile.base_url:
+                headers.setdefault("api-key", profile.api_key)
 
         request = urllib.request.Request(
             profile.endpoint,

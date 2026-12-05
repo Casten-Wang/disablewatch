@@ -168,6 +168,18 @@ class ModelAPITests(unittest.TestCase):
             gateway.complete_chat("你好", web_search=False)
         self.assertEqual(captured["url"], "https://chat.test/v1/chat/completions")
 
+    def test_primary_profile_uses_siliconflow_vision(self):
+        with patch.dict(
+            os.environ,
+            {"MODEL_NAME": "", "MODEL_API_BASE_URL": "", "MODEL_PROFILE": ""},
+            clear=False,
+        ):
+            gateway = load_model_gateway(str(Path(__file__).resolve().parents[1] / "model_profiles.json"))
+        profile = gateway.profiles["primary"]
+        self.assertEqual(profile.model, "Qwen/Qwen3.8-27B")
+        self.assertIn("api.siliconflow.cn", profile.base_url)
+        self.assertIs(profile.extra_body.get("enable_thinking"), False)
+
 
 if __name__ == "__main__":
     unittest.main()

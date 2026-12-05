@@ -33,3 +33,5 @@ jobs:
           node-version: "22"
       - name: Test phone speaker
         run: node --test ../android/tests/speaker.test.cjs
+      - name: Test glasses speech lifecycle
+        run: node --test tests/js/glasses-speech.test.cjs

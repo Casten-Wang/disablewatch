@@ -135,7 +135,6 @@ sequenceDiagram
 ## 技术结构
 
 ```text
-software/miniprogram/     微信小程序
 software/server/          FastAPI 网关、眼镜页、测试
 software/docs/            软件技术文档 v1.7
 hardware/                 眼镜方案、策划案、上机检查
@@ -171,9 +170,9 @@ copy .env.example .env
 python server.py --host 127.0.0.1 --port 8000
 ```
 
-浏览器打开 `http://127.0.0.1:8000/glasses/`。小程序用微信开发者工具打开 `software/miniprogram`，设置页填同一地址和口令。`.env` 不要提交。
+浏览器打开 `http://127.0.0.1:8000/glasses/`。`.env` 不要提交。
 
-部署见 [software/DEPLOY.md](software/DEPLOY.md)。线上网关是 `https://watchapi.divesee.com`。字段和判定的更细说明见 [软件技术文档 v1.7](software/docs/看见下一步_软件技术文档_v1.7.md)。
+部署见 [software/DEPLOY.md](software/DEPLOY.md)。新的域名还没接上，先用本机页面。字段和判定的更细说明见 [软件技术文档 v1.7](software/docs/看见下一步_软件技术文档_v1.7.md)。
 
 ## 检查
 

@@ -33,6 +33,19 @@ class ServerMiniProgramTests(unittest.TestCase):
         )
         self.assertEqual(response.status_code, 401)
 
+    def test_infer_rejects_when_server_has_no_token(self):
+        runner = MiniCPMOAccessibilityRunner(mock=True)
+        runner.load()
+        client = TestClient(create_app(runner, app_token=""))
+        response = client.post(
+            "/infer",
+            files={"image": ("scene.jpg", b"fake-jpeg", "image/jpeg")},
+            data={"question": "入口在哪个方向？"},
+        )
+        self.assertEqual(response.status_code, 401)
+        leaked = client.get("/local-app-token")
+        self.assertEqual(leaked.status_code, 404)
+
     def test_infer_mock_accepts_live_mode_and_distance_band(self):
         response = self.client.post(
             "/infer",
@@ -104,6 +117,22 @@ class ServerMiniProgramTests(unittest.TestCase):
             headers={"X-App-Token": "secret"},
         )
         self.assertEqual(response.status_code, 413)
+
+    def test_public_glasses_resources_do_not_disclose_token(self):
+        for resource in ("/glasses/boot.js", "/glasses/", "/glasses/app.js"):
+            response = self.client.get(resource)
+            self.assertNotIn('window.__GLASSES_LOCAL_TOKEN="secret"', response.text)
+            if resource.endswith("boot.js"):
+                self.assertEqual(response.status_code, 404)
+
+    def test_nonascii_token_is_rejected_without_server_error(self):
+        response = self.client.get("/models", headers=[(b"X-App-Token", b"\xff")])
+        self.assertEqual(response.status_code, 401)
+
+    def test_invalid_utf8_json_is_a_client_error(self):
+        response = self.client.post("/journal/remember", content=b'{"text":"\xff"}',
+                                    headers={"X-App-Token": "secret"})
+        self.assertEqual(response.status_code, 400)
 
     def test_glasses_page_is_served(self):
         page = self.client.get("/glasses/")

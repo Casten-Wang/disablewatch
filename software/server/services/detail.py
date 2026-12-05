@@ -6,6 +6,8 @@
 import re
 from typing import Any, Dict
 
+from services.utterance import is_answer_question
+
 FAMILIES = (
     ("保质期", re.compile(r"保质期|生产日期|到期|有效期")),
     ("价格", re.compile(r"多少钱|价格|价签|售价")),
@@ -27,10 +29,12 @@ def detail_topic(text: str) -> str:
     spoken = str(text or "").strip()
     if not spoken:
         return ""
+    if is_answer_question(spoken) and re.search(r"为什么|什么意思|怎么回事|什么原因|什么叫", spoken):
+        return ""
     for name, pattern in FAMILIES:
         if pattern.search(spoken):
             return name
-    if NOT_DETAIL.search(spoken):
+    if is_answer_question(spoken) or NOT_DETAIL.search(spoken):
         return ""
     if re.search(r"找|买|拿", spoken) and not QUESTION.search(spoken):
         return ""
