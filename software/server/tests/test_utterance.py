@@ -111,8 +111,8 @@ class UtteranceInferTests(unittest.TestCase):
         self.assertEqual(body["understanding"]["label"], "指路")
         self.assertEqual(body["understanding"]["summary"], "你是想离开这里")
         self.assertEqual(body["task"]["intent"], "guide_way")
-        self.assertIn("稍向右", body["result"]["speech"])
-        self.assertIn("展示架", body["result"]["speech"])
+        self.assertIn("没有真的看", body["result"]["speech"])
+        self.assertNotIn("展示架", body["result"]["speech"])
         self.assertNotIn("正在帮你找", body["result"]["speech"])
         self.assertEqual(body["understanding"]["kind"], "task")
         self.assertTrue(body["sensors"]["camera"])
@@ -150,7 +150,8 @@ class UtteranceInferTests(unittest.TestCase):
             headers=headers,
         )
         self.assertEqual(started.status_code, 200)
-        self.assertIn("可乐", started.json()["result"]["speech"])
+        self.assertIn("没有真的看", started.json()["result"]["speech"])
+        self.assertNotEqual(started.json()["task"]["main_task"], "")
         stopped = client.post(
             "/infer",
             files={"image": ("scene.jpg", b"fake-jpeg", "image/jpeg")},
@@ -207,11 +208,11 @@ class UtteranceInferTests(unittest.TestCase):
         body = response.json()
         self.assertEqual(body["understanding"]["kind"], "task")
         self.assertEqual(body["result"]["distance_band"], "一臂")
-        self.assertIn("一臂远", body["result"]["speech"])
+        self.assertIn("没有真的看", body["result"]["speech"])
         self.assertNotIn("看起来已接近", body["result"]["speech"])
-        self.assertTrue(body["task"]["found"])
+        self.assertFalse(body["task"]["found"])
         self.assertTrue(body["sensors"]["camera"])
-        self.assertFalse(body["sensors"]["tof"])
+        self.assertTrue(body["sensors"]["tof"])
         self.assertNotIn("米", body["result"]["speech"])
         self.assertNotIn("500", body["result"]["speech"])
 

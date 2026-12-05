@@ -36,6 +36,7 @@ from services.long_memory import (
     scrub_speech,
 )
 from services.sensing import band_from_tof_mm, object_found
+from services.situation_speech import all_lines
 from services.task_memory import (
     TaskMemory,
     TaskMemoryStore,
@@ -170,6 +171,10 @@ def create_app(
             "asr_enabled": asr_service.enabled,
             "glasses_ui": os.path.isfile(os.path.join(GLASSES_DIR, "index.html")),
         }
+
+    @app.get("/situations")
+    def situations():
+        return {"lines": all_lines()}
 
     @app.get("/models")
     def models():

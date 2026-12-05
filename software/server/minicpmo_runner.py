@@ -17,6 +17,7 @@ from prompts import (
     build_accessibility_prompt,
 )
 from services.detail import detail_speech
+from services.situation_speech import say
 from services.fusion import direction_from_text, is_uncertain_speech
 from services.reference import ROW_LEVELS, choose_reference, clean_anchor, limit_form, place_clause
 from services.task_memory import detect_intent, is_thing_name, speech_goal, _product_target
@@ -286,9 +287,21 @@ class MiniCPMOAccessibilityRunner:
     ) -> InferenceResult:
         if self.mock:
             parsed = normalize_result(_mock_vision_result(question, extra_prompt))
+            parsed["direction"] = "未确定"
+            parsed["anchor"] = ""
+            parsed["level"] = ""
+            parsed["slot"] = ""
+            parsed["place_index"] = 0
+            parsed["obstacles"] = []
+            parsed["risk_level"] = "low"
+            parsed["confidence"] = "low"
+            parsed["target_visible"] = False
+            parsed["situation"] = "demo_cannot_see"
             parsed["speech"] = ""
             parsed["action"] = ""
             parsed = apply_distance_band(parsed, distance_band)
+            parsed["speech"] = ""
+            parsed["action"] = ""
             answer = json.dumps(parsed, ensure_ascii=False)
             return InferenceResult(
                 answer=answer,
@@ -680,6 +693,14 @@ def humanize_search_speech(
     fresh: bool = False,
 ) -> Dict[str, Any]:
     result = dict(parsed or {})
+    situation = str(result.get("situation") or "")
+    if situation:
+        speech = say(situation)
+        result["speech"] = speech
+        result["action"] = speech
+        result["target_visible"] = False
+        result["direction"] = "未确定"
+        return result
     used_intent = str(intent or result.get("intent") or "")
     if detail:
         speech = sanitize_guidance(detail_speech(detail, result))
@@ -728,7 +749,7 @@ def humanize_search_speech(
             seen=seen,
             fresh=fresh,
         )
-    result["speech"] = speech or result.get("speech") or "继续观察周围。"
+    result["speech"] = speech or result.get("speech") or say("ask_again")
     if should_help:
         result["action"] = result["speech"]
     if result.get("distance_band"):

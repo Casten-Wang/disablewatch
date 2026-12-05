@@ -2,6 +2,17 @@
   const LIVE_MS = 2500;
   const SPEAK_GAP_MS = 4000;
   const DEFAULT_QUESTION = "请判断当前是否安全，并告诉我目标在哪个方向。";
+  const CANNED_HEARD = "请帮我找目标商品，先提醒风险，再给出方向。";
+  const SITUATIONS = {
+    no_camera: "没有摄像头。我看不到眼前。",
+    need_permission: "请允许使用摄像头。允许之后我才能看。",
+    no_picture: "没有画面。我不能说东西在哪。",
+    camera_stopped: "摄像头停了。点一下再打开。",
+    not_heard: "没听清，请再说一次。",
+    demo_cannot_hear: "这台是演示，听不到你刚说的话。",
+    demo_cannot_see: "这台是演示，我没有真的看这张图，不能说东西在哪。",
+    ask_again: "这一下没看清。请再对一下。",
+  };
   const SAFETY = "朝前看，我说哪边、近不近。";
   const SILENCE_MS = 200;
 
@@ -216,6 +227,45 @@
 
   function apiUrl(path) {
     return path.charAt(0) === "/" ? path : `/${path}`;
+  }
+
+  function situationLine(key) {
+    return SITUATIONS[key] || SITUATIONS.ask_again;
+  }
+
+  function loadSituations() {
+    fetch(apiUrl("/situations"))
+      .then((res) => (res.ok ? res.json() : null))
+      .then((payload) => {
+        const lines = payload && payload.lines;
+        if (!lines) return;
+        Object.keys(lines).forEach((key) => {
+          const line = String(lines[key] || "").trim();
+          if (line) SITUATIONS[key] = line;
+        });
+      })
+      .catch(() => {});
+  }
+
+  function hasPicture() {
+    return Boolean(els.preview && els.preview.videoWidth > 0 && els.preview.videoHeight > 0);
+  }
+
+  function showNoPicture(key) {
+    const line = situationLine(key || "no_picture");
+    els.preview.classList.remove("is-live");
+    const button = document.getElementById("open-camera");
+    if (button) button.textContent = "没有画面。点这里再打开。";
+    return line;
+  }
+
+  async function waitForPicture(ms) {
+    const start = Date.now();
+    while (Date.now() - start < ms) {
+      if (hasPicture()) return true;
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    return hasPicture();
   }
 
   function showHeard(text) {
@@ -508,7 +558,14 @@
     const spoken = spokenText || "";
     if (!state.running || state.recording || state.cancelling) return;
     if (state.inferring && !(mode === "precise" && spoken)) return;
-    if (!els.preview.videoWidth) return;
+    if (!hasPicture()) {
+      const line = showNoPicture("no_picture");
+      if (mode === "precise") {
+        setStatus("没有画面", line);
+        await speak(line);
+      }
+      return;
+    }
     state.inferring = true;
     const epoch = state.taskEpoch;
     const hunting = shortGoal(state.mainTask);
@@ -731,19 +788,36 @@
       });
     } catch (error) {
       const denied = error && (error.name === "NotAllowedError" || error.name === "PermissionDeniedError");
-      const message = denied ? "请允许使用摄像头。" : "没有找到可用的摄像头。";
+      const missing = error && (error.name === "NotFoundError" || error.name === "DevicesNotFoundError");
+      const key = denied ? "need_permission" : missing ? "no_camera" : "no_picture";
+      const message = showNoPicture(key);
       setStatus(denied ? "需要摄像头权限" : "无法打开摄像头", message);
       if (announce) await speak(message);
       return false;
     }
+    const track = state.stream.getVideoTracks()[0];
+    if (track) {
+      track.onended = () => {
+        state.running = false;
+        stopLiveTimer();
+        const line = showNoPicture("camera_stopped");
+        setStatus("摄像头停了", line);
+      };
+    }
     els.preview.srcObject = state.stream;
     els.preview.muted = true;
-    els.preview.classList.add("is-live");
     try {
       await els.preview.play();
     } catch (error) {
-      /* 自动播放被拦住时，画面仍会在有帧之后显示。 */
+      /* 还没点过屏幕时，有的浏览器会先拦住播放。 */
     }
+    if (!(await waitForPicture(1200))) {
+      const message = showNoPicture("no_picture");
+      setStatus("没有画面", message);
+      if (announce) await speak(message);
+      return false;
+    }
+    els.preview.classList.add("is-live");
     state.running = true;
     els.talkBtn.disabled = false;
     if (!state.recording) setStatus("摄像头已打开", "点一下，说要找什么。");
@@ -1027,13 +1101,17 @@
       const res = await fetch(apiUrl("/asr"), { method: "POST", headers: headers(), body });
       const payload = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(payload.detail || "没听清");
+      if (payload.situation) {
+        finishTalk(null, payload.situation);
+        return;
+      }
       finishTalk(String(payload.text || "").trim());
     } catch (error) {
       finishTalk("");
     }
   }
 
-  async function finishTalk(text) {
+  async function finishTalk(text, situation) {
     if (!state.recording && !state.ending) return;
     state.ending = false;
     state.recording = false;
@@ -1051,13 +1129,23 @@
     releaseTalkButton();
     if (micTrackLive()) setMicLine("麦克风已连接", true);
     try {
+      if (situation) {
+        const line = situationLine(situation);
+        showHeard("");
+        setStatus(line, line);
+        await speak(line);
+        startLiveTimer(true);
+        return;
+      }
       if (text === null) {
         startLiveTimer(true);
         return;
       }
-      if (!text) {
-        setStatus("没听清", "没听清，请再说一次。");
-        await speak("没听清，请再说一次。");
+      if (!text || text === CANNED_HEARD) {
+        const line = situationLine(text === CANNED_HEARD ? "demo_cannot_hear" : "not_heard");
+        showHeard("");
+        setStatus(line, line);
+        await speak(line);
         startLiveTimer(true);
         return;
       }
@@ -1110,6 +1198,7 @@
   if (openCameraBtn) openCameraBtn.addEventListener("click", () => openCamera({ announce: true }));
   const reconnectMicBtn = document.getElementById("reconnect-mic");
   if (reconnectMicBtn) reconnectMicBtn.addEventListener("click", () => openMic({ announce: true }));
+  loadSituations();
   readStoredNotes();
   refreshHighlights();
   setInterval(refreshHighlights, 2000);
