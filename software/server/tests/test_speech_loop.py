@@ -1,3 +1,4 @@
+import asyncio
 import threading
 import unittest
 
@@ -184,8 +185,92 @@ class SpeechLoopServerTests(unittest.TestCase):
         self.assertEqual(body["understanding"]["agent"], "model2")
         self.assertIn("没看清", body["result"]["speech"])
         self.assertFalse(body["task"]["found"])
+        self.assertEqual(body["task"]["intent"], "find_product")
+        self.assertEqual(body["result"]["target"], "可乐")
         self.assertNotEqual(body["task"]["main_task"], "")
         release.set()
         thread.join(3)
         self.assertIn("左右对不上", holder["response"].json()["result"]["speech"])
         self.assertTrue(holder["response"].json()["speak"])
+
+
+@unittest.skipIf(TestClient is None, "fastapi required")
+class SpeechOrderingTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        import httpx
+        self.store = TaskMemoryStore()
+        self.runner = MiniCPMOAccessibilityRunner(mock=True)
+        self.runner.load()
+        self.client = httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=create_app(
+                self.runner, app_token="ordering", task_store=self.store)),
+            base_url="http://test", headers={"X-App-Token": "ordering"})
+
+    async def asyncTearDown(self):
+        await self.client.aclose()
+
+    async def post(self, spoken=""):
+        return await self.client.post("/infer",
+            files={"image": ("scene.jpg", b"fake-jpeg", "image/jpeg")},
+            data={"session_id": self.id(), "spoken_text": spoken})
+
+    async def test_late_result_preserves_new_goal_and_next_frame_is_fresh(self):
+        started = threading.Event()
+        release = threading.Event()
+        original = self.runner.infer_image
+        count = 0
+        def vision(*args, **kwargs):
+            nonlocal count
+            count += 1
+            which = count
+            if which == 1:
+                started.set()
+                if not release.wait(5):
+                    raise RuntimeError("test release timeout")
+            result = original(*args, **kwargs)
+            result.parsed["direction"] = "左侧" if which == 2 else "右侧"
+            return result
+        self.runner.infer_image = vision
+        first = asyncio.create_task(self.post("帮我找可乐"))
+        try:
+            self.assertTrue(await asyncio.to_thread(started.wait, 3))
+            second = await self.post("帮我找入口")
+            self.assertEqual(second.status_code, 200)
+            self.assertEqual(self.store.get(self.id()).intent, "find_entrance")
+        finally:
+            release.set()
+        old = (await first).json()
+        self.assertEqual(self.store.get(self.id()).intent, "find_entrance")
+        self.assertFalse(old["state_current"])
+        fresh = (await self.post("帮我找入口")).json()
+        self.assertNotIn("左右对不上", fresh["result"]["speech"])
+        self.assertTrue(fresh["speak"])
+
+    async def test_silent_frame_and_third_sentence_drop_when_both_routes_busy(self):
+        started = [threading.Event(), threading.Event()]
+        release = threading.Event()
+        original = self.runner.infer_image
+        count = 0
+        def vision(*args, **kwargs):
+            nonlocal count
+            which = count
+            count += 1
+            started[which].set()
+            if not release.wait(5):
+                raise RuntimeError("test release timeout")
+            return original(*args, **kwargs)
+        self.runner.infer_image = vision
+        first = asyncio.create_task(self.post("帮我找可乐"))
+        second = None
+        try:
+            self.assertTrue(await asyncio.to_thread(started[0].wait, 3))
+            second = asyncio.create_task(self.post("帮我找入口"))
+            self.assertTrue(await asyncio.to_thread(started[1].wait, 3))
+            self.assertEqual((await self.post()).status_code, 429)
+            self.assertEqual((await self.post("帮我找收银台")).status_code, 429)
+        finally:
+            release.set()
+            await first
+            if second:
+                await second
+        self.assertEqual(count, 2)

@@ -186,13 +186,20 @@ def create_app(
         live_key = _device_key(token_id, sid)
         lock = INFER_LOCKS[live_key]
         spoken = str(spoken_text or "").strip()[:120]
+        secondary = SECOND_LOCKS[live_key]
+        if not spoken and (lock.locked() or secondary.locked()):
+            raise HTTPException(status_code=429, detail="上一帧仍在识别中，已丢弃本帧")
+        if not lock.locked() and not secondary.locked():
+            VISUAL_TURNS.pop(live_key, None)
         route = route_name(lock.locked(), spoken)
         if route == "drop":
             raise HTTPException(status_code=429, detail="上一帧仍在识别中，已丢弃本帧")
         held = SECOND_LOCKS[live_key] if route == "model2" else lock
+        if held.locked():
+            raise HTTPException(status_code=429, detail="两路识别均忙，请稍后再说")
         await held.acquire()
         try:
-            turn = _next_turn(live_key) if spoken else 0
+            turn = _next_turn(live_key)
             previous = memory_store.get(sid)
             uid = str(user_id or "").strip()[:64]
             topic = detail_topic(spoken)
@@ -201,6 +208,7 @@ def create_app(
                 if spoken and not is_recall(spoken)
                 else ""
             )
+            previous = memory_store.get(sid)
             understood = understand_speech(spoken, model_text)
             if topic:
                 understood = dict(understood)
@@ -243,6 +251,8 @@ def create_app(
                 intent_override=override,
                 target_override=(understood.get("target") or "") if override else "",
             )
+            if topic and active_task:
+                revision = revise_main_task(previous, "")
             if kind == "watch":
                 question_used = (
                     "请看眼前这一帧。有危险先说注意。"
@@ -265,6 +275,9 @@ def create_app(
             if route == "model2" and not str(model_profile or "").strip():
                 model_profile = _backup_profile(runner)
 
+            # Publish the new goal before vision yields, so a follow-up sees it.
+            if turn == TURN_CLOCK.get(live_key) and kind == "task" and task_spoken:
+                memory_store.save(apply_revision(previous, revision, sid))
             tmp_path = ""
             try:
                 if kind == "chat":
@@ -316,6 +329,7 @@ def create_app(
                         distance_band,
                         extra_prompt,
                     )
+                current = turn == TURN_CLOCK.get(live_key)
                 if result.parsed:
                     result.parsed["task_decision"] = revision.decision
                     if revision.target:
@@ -338,7 +352,7 @@ def create_app(
                         fresh=kind == "task" and revision.decision == "new",
                     )
                 highlights = []
-                if uid and result.parsed:
+                if current and uid and result.parsed:
                     rejected = previous.target if previous and (is_negation(spoken) or model_stop) else ""
                     if kind == "task" or model_stop or is_negation(spoken):
                         for key in ("speech", "action"):
@@ -371,7 +385,7 @@ def create_app(
                                 past,
                                 str(result.parsed.get(key) or ""),
                             )
-                if infer_mode == "live" and kind in {"task", "watch"} and result.parsed:
+                if current and infer_mode == "live" and kind in {"task", "watch"} and result.parsed:
                     live_key = _device_key(token_id, sid)
                     prev = LIVE_LAST.get(live_key) or {}
                     result.parsed = stabilize_live_result(
@@ -391,7 +405,7 @@ def create_app(
                 )
                 if found and result.parsed is not None:
                     result.parsed["task_decision"] = "done"
-                if kind == "task" and (task_spoken or revision.main_task):
+                if current and kind == "task" and (task_spoken or revision.main_task):
                     remembered = apply_revision(previous, revision, sid)
                     remembered.done = bool(found) if task_spoken or found else bool(previous and previous.done)
                     memory_store.save(remembered)
@@ -439,7 +453,8 @@ def create_app(
                         "camera": (not model_stop) and kind in {"task", "watch"},
                         "tof": (not model_stop) and kind == "task" and not found,
                     },
-                    "speak": speak,
+                    "speak": speak and (current or conflict),
+                    "state_current": current,
                     "understanding": {
                         "kind": kind,
                         "agent": "model2" if route == "model2" or kind == "chat" else "vision",

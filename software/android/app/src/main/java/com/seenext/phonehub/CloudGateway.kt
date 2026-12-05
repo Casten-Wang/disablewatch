@@ -12,6 +12,7 @@ object CloudGateway {
         spoken: String,
         mode: String,
         tofMm: String,
+        sessionId: String,
     ): String {
         val boundary = "----seenextboundary"
         val conn = (URL(base.trimEnd('/') + "/infer").openConnection() as HttpURLConnection).apply {
@@ -38,7 +39,7 @@ object CloudGateway {
             field("spoken_text", spoken)
             field("mode", mode)
             field("client", "phone")
-            field("session_id", "phone")
+            field("session_id", sessionId)
             if (tofMm.isNotEmpty()) field("tof_mm", tofMm)
             out.write("--$boundary--\r\n".toByteArray())
         }

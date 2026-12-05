@@ -15,6 +15,6 @@ def speak_this_turn(route: str, turn: int, other_turn: int, conflict: bool) -> b
     """晚到、又不打架的那句不再念。打架时这一句改口让人停。"""
     if conflict:
         return True
-    if route == "model1" and turn and other_turn > turn:
+    if turn and other_turn > turn:
         return False
     return True

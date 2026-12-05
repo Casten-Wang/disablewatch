@@ -52,6 +52,13 @@
     recognition.onerror = () => {};
     recognition.onend = () => {
       if (state.holding) {
+        window.clearTimeout(state.pauseTimer);
+        flushPhrase(state.lastText);
+        // A restarted recognition session starts a new result list.
+        window.clearTimeout(state.pauseTimer);
+        state.sent = "";
+        state.lastText = "";
+        state.waitedOnce = false;
         try {
           recognition.start();
         } catch (error) {}

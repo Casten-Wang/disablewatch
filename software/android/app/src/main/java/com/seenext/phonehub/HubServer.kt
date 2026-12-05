@@ -26,6 +26,7 @@ class HubServer(
     private var tofMm = 0
     private var tofAt = 0L
     private var pendingSpoken = ""
+    private val sessionId = java.util.UUID.randomUUID().toString()
     private var inflight = 0
     private var speak = true
     private var cameraOn = false
@@ -213,13 +214,15 @@ class HubServer(
             val nextError = if (root.optString("status") == "error") root.optString("error") else ""
             synchronized(lock) {
                 speak = allow
-                decision = task?.optString("decision").orEmpty()
-                mainTask = task?.optString("main_task").orEmpty()
-                risk = result?.optString("risk_level").orEmpty()
-                direction = result?.optString("direction").orEmpty()
-                mode = useMode
-                error = nextError
-                if (sensors != null && sensors.has("camera")) cameraOn = sensors.optBoolean("camera")
+                if (root.optBoolean("state_current", true)) {
+                    decision = task?.optString("decision").orEmpty()
+                    mainTask = task?.optString("main_task").orEmpty()
+                    risk = result?.optString("risk_level").orEmpty()
+                    direction = result?.optString("direction").orEmpty()
+                    mode = useMode
+                    error = nextError
+                    if (sensors != null && sensors.has("camera")) cameraOn = sensors.optBoolean("camera")
+                }
                 seq += 1
                 if (allow && nextSpeech.isNotEmpty()) speech = nextSpeech
             }
@@ -252,7 +255,7 @@ class HubServer(
 
     private fun postInfer(jpeg: ByteArray, spoken: String, useMode: String): String {
         if (cloudBase.startsWith("http")) {
-            return CloudGateway.post(cloudBase, appToken, jpeg, spoken, useMode, currentTofField())
+            return CloudGateway.post(cloudBase, appToken, jpeg, spoken, useMode, currentTofField(), sessionId)
         }
         if (spoken.isEmpty()) return ""
         return Xiaomi.look(apiKey, jpeg, spoken, currentTofField())
