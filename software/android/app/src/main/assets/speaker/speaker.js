@@ -15,6 +15,12 @@
   const vision = document.querySelector("#vision-btn");
   const talk = document.querySelector("#talk-btn");
   const precise = document.querySelector("#precise-btn");
+  const app = window.PhoneApp;
+  if (app) {
+    const connection = document.querySelector("#connection-btn");
+    connection.hidden = false;
+    connection.addEventListener("click", () => app.openConnection());
+  }
   const labels = {
     off: ["识别已关闭", "上滑开启视觉识别"],
     live: ["视觉识别中", "上滑精确确认 · 左滑按住说话 · 下滑关闭"],
@@ -35,7 +41,7 @@
   }
 
   announce.addEventListener("change", () => {
-    if (!announce.checked) window.speechSynthesis?.cancel();
+    if (!announce.checked) stopSpeech();
     try {
       localStorage.setItem("seenext-web-announce", announce.checked ? "on" : "off");
     } catch {
@@ -76,11 +82,21 @@
     if (settings.open) settingsStatus.textContent = label;
   }
 
+  function stopSpeech() {
+    if (app) app.stopSpeech();
+    else window.speechSynthesis?.cancel();
+  }
+
   function show(text, aloud = false) {
     const output = settings.open ? settingsStatus : speech;
     if (settings.open) speech.textContent = "";
     if (output.textContent !== text) output.textContent = text;
-    if (!aloud || !announce.checked || settings.open || document.hidden || !window.speechSynthesis) return;
+    if (!aloud || !announce.checked || settings.open || document.hidden) return;
+    if (app) {
+      app.speak(text);
+      return;
+    }
+    if (!window.speechSynthesis) return;
     window.speechSynthesis.cancel();
     const utterance = new SpeechSynthesisUtterance(text);
     utterance.lang = "zh-CN";
@@ -125,7 +141,7 @@
     state.request = null;
     state.live = null;
     cancelRecording(false);
-    window.speechSynthesis?.cancel();
+    stopSpeech();
     setMode("off");
     show("");
   }
@@ -202,7 +218,7 @@
       show("此浏览器无法录音，请在手机浏览器打开本机网页。", true);
       return;
     }
-    window.speechSynthesis?.cancel();
+    stopSpeech();
     const capture = { input, chunks: [], generation: state.generation };
     state.recording = capture;
     setMode("voice");
@@ -368,7 +384,7 @@
 
   async function findPrecisely() {
     setMode("precise");
-    window.speechSynthesis?.cancel();
+    stopSpeech();
     show("");
     const generation = state.generation;
     const controller = new AbortController();
@@ -436,7 +452,7 @@
     if (cameraState.textContent !== label) cameraState.textContent = label;
     if (state.mode === "live" && state.lastResult) {
       state.lastResult = null;
-      window.speechSynthesis?.cancel();
+      stopSpeech();
       show("");
     }
   }
@@ -488,6 +504,7 @@
     else poll(++state.polling);
   });
   window.addEventListener("pagehide", pause);
+  if (app) window.addEventListener("phone-background", stopVision);
   window.addEventListener("pageshow", (event) => {
     if (event.persisted && !document.hidden) {
       clearTimeout(state.timer);
