@@ -82,6 +82,23 @@ class ModelAPITests(unittest.TestCase):
         self.assertEqual(result.model, "vision-b")
         self.assertEqual(result.usage["total_tokens"], 12)
 
+    def test_siliconflow_instruct_does_not_receive_unsupported_thinking_parameter(self):
+        profile = ModelProfile(name="primary",base_url="https://api.siliconflow.cn/v1",
+            model="Qwen/Qwen3-VL-30B-A3B-Instruct", extra_body={"enable_thinking":False,"max_tokens":192}, image_detail="low")
+        captured=[]
+        def respond(selected,payload):
+            captured.append(payload)
+            return {"choices":[{"message":{"content":"{}"}}]}
+        with tempfile.TemporaryDirectory() as folder:
+            image=Path(folder)/"frame.jpg";image.write_bytes(b"frame")
+            client=OpenAICompatibleVisionClient()
+            with patch.object(client,"_request_json",side_effect=respond):
+                client.complete(profile,str(image),"看图")
+                client.complete_text(profile,"分类")
+        for payload in captured:
+            self.assertNotIn("enable_thinking",payload)
+        self.assertEqual(captured[0]["messages"][0]["content"][0]["image_url"]["detail"],"low")
+
     def test_profile_specific_api_key_env_is_used(self):
         value = {
             "default_profile": "backup",
@@ -176,9 +193,9 @@ class ModelAPITests(unittest.TestCase):
         ):
             gateway = load_model_gateway(str(Path(__file__).resolve().parents[1] / "model_profiles.json"))
         profile = gateway.profiles["primary"]
-        self.assertEqual(profile.model, "Qwen/Qwen3.8-27B")
+        self.assertEqual(profile.model, "Qwen/Qwen3-VL-30B-A3B-Instruct")
         self.assertIn("api.siliconflow.cn", profile.base_url)
-        self.assertIs(profile.extra_body.get("enable_thinking"), False)
+        self.assertNotIn("enable_thinking", profile.extra_body)
 
     def test_complete_text_uses_chat_profile_and_sufficient_tokens(self):
         primary = ModelProfile(name="primary", base_url="https://vision.test/v1", model="vision", api_key="vision-key")

@@ -52,6 +52,7 @@ class ModelProfile:
     timeout: int = 120
     max_tokens: int = 512
     temperature: float = 0.1
+    image_detail: str = "high"
     headers: Dict[str, str] = field(default_factory=dict)
     extra_body: Dict[str, Any] = field(default_factory=dict)
 
@@ -71,6 +72,7 @@ class ModelProfile:
             timeout=int(_env_override(value, "timeout", 120)),
             max_tokens=int(_env_override(value, "max_tokens", 512)),
             temperature=float(_env_override(value, "temperature", 0.1)),
+            image_detail=str(value.get("image_detail") or "high"),
             headers={str(k): str(v) for k, v in dict(value.get("headers") or {}).items()},
             extra_body=dict(value.get("extra_body") or {}),
         )
@@ -148,7 +150,7 @@ class OpenAICompatibleVisionClient:
                             "type": "image_url",
                             "image_url": {
                                 "url": f"data:{mime_type};base64,{image_data}",
-                                "detail": "high",
+                                "detail": profile.image_detail,
                             },
                         },
                         {"type": "text", "text": prompt},
@@ -158,6 +160,9 @@ class OpenAICompatibleVisionClient:
             "temperature": profile.temperature,
         }
         extra_body = dict(profile.extra_body)
+        # SiliconFlow Instruct VLMs reject this parameter rather than ignoring it.
+        if "Qwen3-VL-" in selected_model and selected_model.endswith("-Instruct"):
+            extra_body.pop("enable_thinking", None)
         if "max_completion_tokens" not in extra_body and "max_tokens" not in extra_body:
             extra_body["max_completion_tokens"] = profile.max_tokens
         payload.update(extra_body)
@@ -194,7 +199,9 @@ class OpenAICompatibleVisionClient:
             payload["max_tokens"] = profile.max_tokens
         else:
             payload["max_completion_tokens"] = profile.max_tokens
-        if profile.extra_body.get("enable_thinking") is False:
+        if profile.extra_body.get("enable_thinking") is False and not (
+            "Qwen3-VL-" in profile.model and profile.model.endswith("-Instruct")
+        ):
             payload["enable_thinking"] = False
         if tools:
             payload["tools"] = tools
@@ -304,6 +311,7 @@ class ModelGateway:
         profile_name: str = "",
         model_override: str = "",
         max_tokens: int = 0,
+        image_detail: str = "",
     ) -> RemoteModelResponse:
         selected = profile_name.strip() or self.default_profile
         profile = self.profiles.get(selected)
@@ -318,7 +326,10 @@ class ModelGateway:
                 if key in extra:
                     extra[key] = budget
             profile = replace(profile, max_tokens=budget, extra_body=extra,
-                              timeout=min(profile.timeout, 12) if max_tokens <= 320 else profile.timeout)
+                              timeout=min(profile.timeout, 4 if max_tokens <= 192 else 8),
+                              image_detail="low" if max_tokens <= 192 else "high")
+        if image_detail in {"low", "high"}:
+            profile = replace(profile, image_detail=image_detail)
         return self.client.complete(profile, image_path, prompt, model_override=model_override)
 
     def public_profiles(self) -> Dict[str, Dict[str, Any]]:

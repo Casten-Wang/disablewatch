@@ -702,3 +702,10 @@ body.risk-low #status {
     grid-template-columns: 1fr;
   }
 }
+
+
+.help-controls { display:flex; flex-wrap:wrap; gap:8px; padding:6px 12px; }
+.help-controls button { flex:1; min-height:44px; padding:8px 12px; font-size:16px; }
+.help-controls button[hidden] { display:none; }
+#confirm-help { display:block; text-align:center; text-decoration:none; padding:14px; border-radius:14px; }
+#help-dialog, #contact-settings { z-index:20; }

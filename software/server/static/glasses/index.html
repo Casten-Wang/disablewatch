@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <meta name="theme-color" content="#070b14" />
     <title>看见下一步 · 手机</title>
-    <link rel="stylesheet" href="./style.css?v=24" />
+    <link rel="stylesheet" href="./style.css?v=28" />
   </head>
   <body class="phone-site mode-idle">
     <main class="site">
@@ -33,6 +33,33 @@
             <p class="gesture-hint">上滑：开启 / 精确确认 · 下滑：关闭 · 左滑：说话 · 右滑：不找了</p>
             <button id="talk-btn" class="voice-btn" type="button">点一下说话</button>
           </section>
+          <div class="help-controls">
+          <button id="resume-help" class="ghost" type="button" hidden>继续识别</button>
+          <button id="contact-help" class="ghost" type="button">联系亲友</button>
+          <button id="open-contact-settings" class="ghost" type="button">亲友设置</button>
+          </div>
+          <div id="help-dialog" class="settings hidden" role="dialog" aria-modal="true" aria-labelledby="help-title">
+            <div class="gate-card">
+              <h2 id="help-title">联系亲友</h2>
+              <p id="help-message" role="status"></p>
+              <a id="confirm-help" class="voice-btn" role="button" href="#">确认，打开拨号界面</a>
+              <button id="help-voice" type="button">说“确认拨打”或“取消求助”</button>
+              <button id="cancel-help" class="ghost" type="button">取消</button>
+            </div>
+          </div>
+
+          <div id="contact-settings" class="settings hidden" role="dialog" aria-modal="true" aria-labelledby="contact-title">
+            <div class="gate-card">
+              <h2 id="contact-title">亲友设置</h2>
+              <p>只保存在这台手机。联系前需要你确认。</p>
+              <label for="contact-name">称呼</label><input id="contact-name" maxlength="20" autocomplete="off" />
+              <label for="contact-phone">电话</label><input id="contact-phone" type="tel" autocomplete="off" />
+              <p id="contact-error" role="alert"></p>
+              <button id="save-contact" type="button">保存亲友</button>
+              <button id="clear-contact" class="ghost" type="button">删除亲友</button>
+              <button id="close-contact" class="ghost" type="button">关闭</button>
+            </div>
+          </div>
           <button id="open-settings" class="ghost" type="button">连接设置</button>
           <div id="settings" class="settings hidden" role="dialog" aria-modal="true" aria-labelledby="settings-title">
             <div class="gate-card">
@@ -47,6 +74,7 @@
         </div>
       </div>
     </main>
-    <script src="./app.js?v=25"></script>
+    <script src="./assist.js?v=28"></script>
+    <script src="./app.js?v=28"></script>
   </body>
 </html>

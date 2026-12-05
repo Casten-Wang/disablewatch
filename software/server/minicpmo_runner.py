@@ -172,7 +172,7 @@ class MiniCPMOAccessibilityRunner:
             f"用户说：{spoken[:80]}"
         )
         try:
-            reply = self.gateway.complete_text(prompt, timeout=6)
+            reply = self.gateway.complete_text(prompt, timeout=2)
         except Exception:
             return ""
         return str(reply.text or "").strip()
@@ -316,7 +316,8 @@ class MiniCPMOAccessibilityRunner:
                 prompt=prompt,
                 profile_name=model_profile,
                 model_override=model_override,
-                max_tokens=320 if mode == "watch" else (512 if mode == "live" else 0),
+                max_tokens=192 if mode == "watch" else 512,
+                image_detail="low" if mode in {"watch", "live"} else "high",
             )
             self.last_profile = remote.profile
             self.last_model = remote.model
