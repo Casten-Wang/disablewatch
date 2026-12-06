@@ -1330,7 +1330,10 @@
         .map((item) => item[0].transcript)
         .join("")
         .trim();
-      if (rec._text) showHeard(rec._text);
+      if (rec._text) {
+        showHeard(rec._text);
+        rec._onLateText?.(rec._text);
+      }
     };
     rec.onend = () => {
       if (!state.recording || rec._stopRequested || state.browserRec !== rec) return;
@@ -1377,13 +1380,14 @@
 
   async function takeRecording() {
     const recorder = state.mediaRecorder;
+    const chunks = state.chunks;
     state.mediaRecorder = null;
     if (!recorder) return null;
     if (recorder.state === "inactive") {
-      return state.chunks.length ? new Blob(state.chunks, { type: recorder.mimeType || "audio/webm" }) : null;
+      return chunks.length ? new Blob(chunks, { type: recorder.mimeType || "audio/webm" }) : null;
     }
     return new Promise((resolve) => {
-      recorder.onstop = () => resolve(new Blob(state.chunks, { type: recorder.mimeType || "audio/webm" }));
+      recorder.onstop = () => resolve(new Blob(chunks, { type: recorder.mimeType || "audio/webm" }));
       try {
         recorder.stop();
       } catch (error) {
@@ -1408,9 +1412,18 @@
       if (state.running && !silent) guide.say(cues.afterVoice);
       if (state.running) startLiveTimer(true);
     }
-    if (!state.recording || state.ending) return;
+    if (state.ending) {
+      if (silent) {
+        state.voiceTurn += 1;
+        state.asrRequest?.abort();
+        await finishTalk(null);
+      }
+      return;
+    }
+    if (!state.recording) return;
     const voiceTurn = state.voiceTurn;
     const mediaEpoch = state.mediaEpoch;
+    const browser = state.browserRec;
     state.ending = true;
     setStatus("正在识别", "正在识别刚才的话。");
     const stopped = Promise.all([stopBrowserSpeech(), takeRecording()]);
@@ -1421,32 +1434,48 @@
       finishTalk(null);
       return;
     }
-    if (browserText) {
-      finishTalk(browserText);
+    const currentBrowserText = String(browser?._text || browserText || "").trim();
+    if (currentBrowserText) {
+      await finishTalk(currentBrowserText);
       return;
     }
     if (!blob || blob.size < 800) {
       finishTalk("");
       return;
     }
-    let wav;
+    // Recognition can report words after stop()'s grace period. Race that
+    // current-turn result against decoding/ASR, then submit only the winner.
+    let browserWon = false;
+    let acceptLateText;
+    const lateBrowserText = new Promise((resolve) => {
+      acceptLateText = (text) => {
+        if (voiceTurn !== state.voiceTurn || mediaEpoch !== state.mediaEpoch || !state.recording) return;
+        browserWon = true;
+        state.asrRequest?.abort();
+        resolve(text);
+      };
+      if (browser) browser._onLateText = acceptLateText;
+    });
+    const cloudText = async () => {
+      let wav;
+      try {
+        wav = await blobToWav(blob);
+      } catch (error) {
+        throw Object.assign(new Error("录音格式无法读取，请重试。"), {code: "audio_format"});
+      }
+      if (browserWon || voiceTurn !== state.voiceTurn || mediaEpoch !== state.mediaEpoch) return "";
+      return wav ? transcribeRecording(wav) : "";
+    };
     try {
-      wav = await blobToWav(blob);
-    } catch (error) {
-      if (voiceTurn !== state.voiceTurn || mediaEpoch !== state.mediaEpoch) return;
-      await reportSpeechFailure("audio_format", "录音格式无法读取，请重试。");
-      return;
-    }
-    if (voiceTurn !== state.voiceTurn || mediaEpoch !== state.mediaEpoch) return;
-    if (!wav) { await finishTalk(""); return; }
-    try {
-      const text = await transcribeRecording(wav);
+      const text = await Promise.race([lateBrowserText, cloudText()]);
       if (voiceTurn !== state.voiceTurn || mediaEpoch !== state.mediaEpoch) return;
       state.lastSpeechFailure = "";
       await finishTalk(text);
     } catch (error) {
       if (voiceTurn !== state.voiceTurn || mediaEpoch !== state.mediaEpoch) return;
       await reportSpeechFailure(error.code || "asr_network", error.message || "语音服务连接失败，请稍后重试。");
+    } finally {
+      if (browser?._onLateText === acceptLateText) browser._onLateText = null;
     }
   }
 

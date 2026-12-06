@@ -52,7 +52,11 @@ function harness({touchDevice = false} = {}) {
     stop() {stops++; if (this.onend) this.onend();}
   }
   const context = {
-    FormData: class {append() {}},
+    FormData: class {
+      constructor() {this.fields = new Map();}
+      append(name, value) {this.fields.set(name, value);}
+      get(name) {return this.fields.get(name);}
+    },
     fetch: async () => ({ok: false, json: async () => ({})}),
     document: {getElementById: node, addEventListener() {}, body: node('body'),
       createElement: tag => {const canvas = {getContext: () => ({drawImage() {}}), toBlob: fn => fn({})};
@@ -76,6 +80,7 @@ function harness({touchDevice = false} = {}) {
     microphoneRequests: () => microphoneRequests, intervals: () => intervals,
     setGetUserMedia: fn => {context.navigator.mediaDevices.getUserMedia = fn;},
     setAudioContext: ctor => {context.AudioContext = ctor;},
+    setOfflineAudioContext: ctor => {context.OfflineAudioContext = ctor;},
     readyMedia: () => {
       context.MediaStream = class {constructor(tracks) {this.tracks=tracks;}};
       context.MediaRecorder = class {static isTypeSupported() {return false;}
@@ -165,6 +170,143 @@ test('restarting browser recognition preserves the earlier words', () => {
   rec.onresult({results: [[{transcript: '无糖可乐'}]]});
   assert.equal(rec._text, '帮我找无糖可乐');
 });
+
+function prepareRecordedSpeech(h, decode = async () => ({duration: 0.1})) {
+  h.setAudioContext(class {decodeAudioData() {return decode();} close() {}});
+  h.setOfflineAudioContext(class {
+    createBufferSource() {return {connect() {}, start() {}};}
+    async startRendering() {return {getChannelData: () => new Float32Array(1600).fill(0.1)};}
+  });
+  h.state.running = true;
+  h.state.recording = true;
+  h.state.voiceTurn = 1;
+  h.state.mediaRecorder = {state: 'inactive', mimeType: 'audio/webm'};
+  h.state.chunks = [new Blob([new Uint8Array(1000)])];
+  h.node('preview').videoWidth = 640;
+  h.node('preview').videoHeight = 480;
+  h.startBrowserSpeech();
+  return h.state.browserRec;
+}
+
+test('late browser words abort pending ASR and submit the search exactly once', async () => {
+  const h = harness();
+  const rec = prepareRecordedSpeech(h);
+  const submitted = [];
+  let signal;
+  h.setFetch(async (url, options) => {
+    if (url === '/asr') return new Promise((resolve, reject) => {
+      signal = options.signal;
+      signal.addEventListener('abort', () => reject(new Error('aborted')));
+    });
+    if (url === '/infer') submitted.push(options.body.get('spoken_text'));
+    return {ok: true, json: async () => ({status: 'ok', state_current: false, speak: false})};
+  });
+  const pending = h.endTalk(false);
+  await new Promise(setImmediate);
+  assert.ok(signal);
+  rec.onresult({results: [[{transcript: '帮我找一下我的手机'}]]});
+  assert.equal(signal.aborted, true);
+  await pending;
+  assert.deepEqual(submitted, ['帮我找一下我的手机']);
+  assert.notEqual(h.node('status').textContent, '语音服务不可用');
+  assert.equal(h.state.lastSpeechFailure, '');
+});
+
+for (const cloudFails of [false, true]) {
+  test(`cloud ${cloudFails ? 'failure' : 'success'} after browser delivery cannot overwrite the next recording`, async () => {
+    const h = harness();
+    const rec = prepareRecordedSpeech(h);
+    let completeCloud;
+    const submitted = [];
+    h.setFetch(async (url, options) => {
+      if (url === '/asr') return new Promise((resolve, reject) => {
+        // An upstream response may already be in flight when cancellation arrives.
+        completeCloud = () => cloudFails ? reject(new Error('timeout'))
+          : resolve({ok: true, json: async () => ({text: '云端的旧文字'})});
+      });
+      if (url === '/infer') submitted.push(options.body.get('spoken_text'));
+      return {ok: true, json: async () => ({status: 'ok', state_current: false, speak: false})};
+    });
+    const pending = h.endTalk(false);
+    await new Promise(setImmediate);
+    rec.onresult({results: [[{transcript: '帮我找咖啡'}]]});
+    await pending;
+    h.state.voiceTurn++;
+    h.state.recording = true;
+    h.startBrowserSpeech();
+    h.setMode('voice');
+    h.state.browserRec.onresult({results: [[{transcript: '再找钥匙'}]]});
+    const heard = h.node('heard').textContent;
+    rec.onresult({results: [[{transcript: '旧浏览器回调'}]]});
+    completeCloud();
+    await new Promise(setImmediate);
+    assert.deepEqual(submitted, ['帮我找咖啡']);
+    assert.equal(h.state.recording, true);
+    assert.equal(h.state.mode, 'voice');
+    assert.equal(h.node('heard').textContent, heard);
+  });
+}
+
+test('late browser words during decoding submit without waiting for cloud ASR', async () => {
+  const h = harness();
+  let finishDecode;
+  const rec = prepareRecordedSpeech(h, () => new Promise(resolve => {finishDecode = resolve;}));
+  const requested = [];
+  h.setFetch(async url => {
+    requested.push(url);
+    return {ok: true, json: async () => ({status: 'ok', state_current: false, speak: false})};
+  });
+  const pending = h.endTalk(false);
+  await new Promise(setImmediate);
+  assert.equal(typeof finishDecode, 'function');
+  rec.onresult({results: [[{transcript: '帮我找咖啡'}]]});
+  await pending;
+  assert.deepEqual(requested, ['/infer']);
+  finishDecode({duration: 0.1});
+  await new Promise(setImmediate);
+  assert.deepEqual(requested, ['/infer']);
+});
+
+test('cancelled ASR and late browser words cannot create a task after closing', async () => {
+  const h = harness();
+  const rec = prepareRecordedSpeech(h);
+  let submitted = 0;
+  h.setFetch(async (url, options) => {
+    if (url === '/asr') return new Promise((resolve, reject) => {
+      options.signal.addEventListener('abort', () => reject(new Error('aborted')));
+    });
+    if (url === '/infer') submitted++;
+    return {ok: true, json: async () => ({})};
+  });
+  const pending = h.endTalk(false);
+  await new Promise(setImmediate);
+  await h.exitToIdle({announce: false});
+  rec.onresult({results: [[{transcript: '帮我找咖啡'}]]});
+  await pending;
+  assert.equal(submitted, 0);
+  assert.equal(h.state.mode, 'idle');
+  assert.equal(h.state.recording, false);
+});
+
+for (const cloudFails of [false, true]) {
+  test(`cloud ASR ${cloudFails ? 'reports an error' : 'submits the task'} when browser recognition has no words`, async () => {
+    const h = harness();
+    prepareRecordedSpeech(h);
+    const submitted = [];
+    h.setFetch(async (url, options) => {
+      if (url === '/asr') return cloudFails
+        ? {ok: false, status: 503, json: async () => ({detail: {code: 'asr_timeout', message: 'timeout'}})}
+        : {ok: true, json: async () => ({text: '帮我找手机'})};
+      if (url === '/infer') submitted.push(options.body.get('spoken_text'));
+      return {ok: true, json: async () => ({status: 'ok', state_current: false, speak: false})};
+    });
+    await h.endTalk(false);
+    assert.deepEqual(submitted, cloudFails ? [] : ['帮我找手机']);
+    assert.equal(h.state.recording, false);
+    assert.equal(h.state.ending, false);
+    assert.equal(h.state.lastSpeechFailure, cloudFails ? 'asr_timeout' : '');
+  });
+}
 
 test('provider authentication failure is not reported as unrecognized speech', async () => {
   const h = harness();

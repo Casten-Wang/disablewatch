@@ -47,6 +47,8 @@ FastAPI server.py（鉴权、主任务记忆、清洗、TTS/ASR）
 
 硅基流动看图、闲聊和 SenseVoice 语音识别可共用 `MODEL_API_KEY`。ASR 地址留空或与看图同源时会复用该 Key，并自动选 `FunAudioLLM/SenseVoiceSmall`；旧的 `whisper-1` 默认值会替换掉。不同平台的 ASR 必须单独配置密钥。语音服务的鉴权失败、限流和网络故障会显示服务错误，不会统一误报“没听清”；`/asr` 会返回结构化的 `detail.code` 和 `detail.message`。
 
+网页停止录音后，浏览器转写若在音频转换或云端转写期间才返回，仍会立即提交当前这句话，并取消云端等待；两路结果只提交一次。取消录音或开始新一轮后，旧回调不会覆盖当前任务。
+
 ## 1. 安装
 
 Python 3.10 或更高版本：
