@@ -69,6 +69,7 @@ function harness({touchDevice = false} = {}) {
   source = source.replace(/  readStoredNotes\(\);\r?\n  setMode\("idle"\);[\s\S]*?if \(assignedTask\(\)\) \{[\s\S]*?\r?\n  \}/, '');
   source = source.replace(/\}\)\(\);\s*$/, 'globalThis.api = {help, requestHelp, closeHelp, confirmHelp, handleHelpCommand, state, startBrowserSpeech, endTalk, finishTalk, transcribeRecording, reportSpeechFailure, cancelTask, captureAndInfer, grabFrame, speak, startLiveTimer, stopLiveTimer, handlePayload, enterVisionMode, exitToIdle, runPreciseConfirm, handleGestureSwipe, beginTalk, setMode};})();');
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, "../../static/glasses/assist.js"), "utf8"), context);
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, "../../static/glasses/shared/voice-guide.js"), "utf8"), context);
   context.AbortController = AbortController;
   vm.runInNewContext(source, context);
   return {...context.api, timers, canvases, node, setFetch: fn => {context.fetch = fn;}, stops: () => stops,
@@ -372,7 +373,7 @@ test('quick left flick across the talk button keeps recording after release',asy
 test('portrait live frames are reduced by long edge without stretching',async()=>{
   const h=harness();h.node('preview').videoWidth=720;h.node('preview').videoHeight=1280;
   await h.grabFrame(.6,'live');await h.grabFrame(.86,'precise');
-  assert.deepEqual(h.canvases.map(c=>[c.width,c.height]),[[360,640],[720,1280]]);
+  assert.deepEqual(h.canvases.filter(c=>c.width>12).map(c=>[c.width,c.height]),[[360,640],[720,1280]]);
 });
 
 test('device Chinese speech starts without waiting for cloud TTS',async()=>{

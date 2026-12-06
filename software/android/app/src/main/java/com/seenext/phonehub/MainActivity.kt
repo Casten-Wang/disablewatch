@@ -8,6 +8,7 @@ import android.graphics.Color
 import android.net.Uri
 import android.os.Bundle
 import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
 import android.view.ViewGroup
 import android.webkit.JavascriptInterface
 import android.webkit.PermissionRequest
@@ -29,6 +30,7 @@ class MainActivity : Activity() {
     private var tts: TextToSpeech? = null
     private var speechReady = false
     private var waitingSpeech: String? = null
+    private var waitingGuide: String? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -65,6 +67,9 @@ class MainActivity : Activity() {
                         }
                     }
                     if (path == "/preview" && !request.isForMainFrame) return null
+                    if (path == "/voice-guide.js" && !request.isForMainFrame) {
+                        return WebResourceResponse("application/javascript", "UTF-8", assets.open("voice-guide.js"))
+                    }
                 }
                 if (!request.isForMainFrame && request.method == "POST" && path in setOf("/live", "/transcribe", "/precise")) return null
                 return blocked()
@@ -97,9 +102,15 @@ class MainActivity : Activity() {
             if (!isDestroyed && code == TextToSpeech.SUCCESS) {
                 speechReady = tts?.setLanguage(Locale.SIMPLIFIED_CHINESE)?.let { it >= 0 } == true
                 tts?.setSpeechRate(0.92f)
-                waitingSpeech?.let { if (visible && speechReady) tts?.speak(it, TextToSpeech.QUEUE_FLUSH, null, "result") }
+                tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                    override fun onStart(id: String?) {}
+                    override fun onDone(id: String?) = guideDone(id)
+                    @Deprecated("Required by Android") override fun onError(id: String?) = guideDone(id)
+                })
+                waitingSpeech?.let { if (visible && speechReady) tts?.speak(it, TextToSpeech.QUEUE_FLUSH, null, waitingGuide ?: "result") }
             }
             waitingSpeech = null
+            waitingGuide = null
         }
         home.loadUrl(origin.toString())
     }
@@ -109,12 +120,24 @@ class MainActivity : Activity() {
     private fun blocked() = WebResourceResponse("text/plain", "UTF-8", 403, "Forbidden", emptyMap(), ByteArrayInputStream(ByteArray(0)))
 
     private inner class AppControls {
+        @JavascriptInterface fun speakGuide(text: String, number: String) = runOnUiThread {
+            if (visible && !isDestroyed && number.toLongOrNull() != null) {
+                val id = "guide-$number"
+                if (speechReady) {
+                    if (tts?.speak(text.take(400), TextToSpeech.QUEUE_FLUSH, null, id) == TextToSpeech.ERROR) guideDone(id)
+                } else {
+                    waitingSpeech = text.take(400)
+                    waitingGuide = id
+                }
+            }
+        }
         @JavascriptInterface fun openConnection() = runOnUiThread {
             if (visible && !isFinishing) startActivity(Intent(this@MainActivity, ConnectionActivity::class.java))
         }
         @JavascriptInterface fun speak(text: String) = runOnUiThread {
             if (visible && !isDestroyed) {
                 val line = text.take(400)
+                waitingGuide = null
                 if (speechReady) tts?.speak(line, TextToSpeech.QUEUE_FLUSH, null, "result")
                 else waitingSpeech = line
             }
@@ -124,7 +147,18 @@ class MainActivity : Activity() {
 
     private fun silence() {
         waitingSpeech = null
+        waitingGuide = null
         tts?.stop()
+    }
+
+    private fun guideDone(id: String?) {
+        if (id?.startsWith("guide-") != true) return
+        val number = id.removePrefix("guide-").toLongOrNull() ?: return
+        runOnUiThread {
+            if (!isDestroyed) home.evaluateJavascript(
+                "window.dispatchEvent(new CustomEvent('seenext:guide-end',{detail:'$number'}))", null,
+            )
+        }
     }
 
     override fun onRequestPermissionsResult(code: Int, permissions: Array<out String>, results: IntArray) {

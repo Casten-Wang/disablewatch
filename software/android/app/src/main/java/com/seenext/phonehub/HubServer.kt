@@ -151,6 +151,7 @@ class HubServer(
             method == "GET" && path == "/" -> asset("speaker/index.html", "text/html; charset=utf-8")
             method == "GET" && path == "/speaker.js" -> asset("speaker/speaker.js", "text/javascript; charset=utf-8")
             method == "GET" && path == "/speaker.css" -> asset("speaker/speaker.css", "text/css; charset=utf-8")
+            method == "GET" && path == "/voice-guide.js" -> asset("voice-guide.js", "text/javascript; charset=utf-8")
             else -> text(404, "找不到")
         }
     }

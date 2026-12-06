@@ -22,7 +22,7 @@ function openSpeaker({ waitForPermission = false, failPrecise = false, liveFrame
     removeAttribute(name) { this.attributes.delete(name); },
     setPointerCapture() {},
     focus() {},
-    querySelector() { return null; },
+    querySelector() { return null; }, showModal() { this.open = true; }, close() { this.open = false; this.emit("close"); },
     append(...children) { this.children.push(...children); },
     prepend(child) { this.children.unshift(child); },
   });
@@ -32,6 +32,7 @@ function openSpeaker({ waitForPermission = false, failPrecise = false, liveFrame
       if (!elements.has(key)) elements.set(key, element());
       return elements.get(key);
     },
+    getElementById(id) { return this.querySelector("#" + id); },
     createElement: element,
   });
   class MediaRecorder {
@@ -49,11 +50,11 @@ function openSpeaker({ waitForPermission = false, failPrecise = false, liveFrame
   }
   class OfflineAudioContext {
     createBufferSource() { return { connect() {}, start() {} }; }
-    startRendering() { return Promise.resolve({ getChannelData: () => new Float32Array(16) }); }
+    startRendering() { return Promise.resolve({ getChannelData: () => new Float32Array(16).fill(.1) }); }
   }
   const window = Object.assign(element(), {
     MediaRecorder, PhoneApp: app,
-    speechSynthesis: { cancel() {}, speak({ text }) { spoken.push(text); } },
+    speechSynthesis: { cancel() {}, speak(utterance) { spoken.push(utterance.text); utterance.onend?.(); } },
   });
   const stream = { getTracks: () => [{ stop() { tracksStopped++; } }] };
   const navigator = { mediaDevices: { getUserMedia: () => waitForPermission
@@ -77,13 +78,15 @@ function openSpeaker({ waitForPermission = false, failPrecise = false, liveFrame
         speech: "正在帮你找可乐。", command: options.body ? "寻找可乐" : "",
       }) };
   };
-  vm.runInNewContext(source, {
+  const context = vm.createContext({
     window, document, fetch, navigator, MediaRecorder, AudioContext, OfflineAudioContext, Blob,
     // Android 11's stock WebView has AbortController but lacks AbortSignal.timeout().
     URL, AbortController, AbortSignal: {}, DOMException, queueMicrotask,
     SpeechSynthesisUtterance: class { constructor(text) { this.text = text; } },
-    localStorage: { getItem: () => null, setItem() {} }, setTimeout: () => 1, clearTimeout() {},
+    localStorage: { getItem: key => key.includes("guide") ? "1" : null, setItem() {} }, setTimeout: () => 1, clearTimeout() {},
   });
+  vm.runInContext(fs.readFileSync(path.join(__dirname, "../../server/static/glasses/shared/voice-guide.js"), "utf8"), context);
+  vm.runInContext(source, context);
   return {
     elements, requests, spoken, grant: () => grantPermission(), tracksStopped: () => tracksStopped,
     finishLive: () => resolveLive(),
@@ -121,7 +124,9 @@ test("holding twice submits the same phrase on two independent recordings", asyn
   const precise = requests.filter(({ url }) => url === "/precise");
   assert.deepEqual(precise.map(({ options }) => JSON.parse(options.body).spoken_text), ["找可乐", "找可乐"]);
   assert.equal(precise[0].options.headers["X-Seenext-Web"], "1");
-  assert.equal(spoken.length, 2);
+  assert.equal(spoken.filter(line => line === "正在帮你找可乐。").length, 2);
+  assert.equal(spoken.filter(line => line === "进入语音识别。").length, 2);
+  assert.equal(spoken.filter(line => line === "已返回视觉识别。").length, 2);
   assert.deepEqual(elements.get("#history").children.map((row) => row.children[0].textContent), ["寻找可乐", "寻找可乐"]);
 });
 
@@ -169,7 +174,7 @@ test("precise search reports missing fresh frames and resets the busy state", as
   assert.equal(surface.dataset.mode, "precise");
   await tick();
   assert.equal(surface.dataset.mode, "live");
-  assert.equal(spoken.at(-1), "还没有新的眼镜画面");
+  assert.equal(spoken.at(-1), "还没有新的眼镜画面 已返回实时视觉识别。");
   assert.equal(requests.find(({ url }) => url === "/precise").options.body, undefined);
 });
 
@@ -186,7 +191,8 @@ test("downward swipe aborts live work and ignores results delivered after stoppi
   finishLive();
   await tick();
   assert.equal(surface.dataset.mode, "off");
-  assert.deepEqual(spoken, []);
+  assert.equal(spoken.at(-1), "识别关闭。");
+  assert.ok(!spoken.includes("迟到的结果。"));
   assert.equal(elements.get("#speech").textContent, "");
 });
 
@@ -201,5 +207,5 @@ test("confirmation waits for the in-flight live frame and then resumes", async (
   await tick();
   assert.equal(requests.filter(({ url }) => url === "/precise").length, 1);
   assert.equal(surface.dataset.mode, "live");
-  assert.deepEqual(spoken, ["正在帮你找可乐。"]);
+  assert.equal(spoken.at(-1), "正在帮你找可乐。 已返回实时视觉识别。");
 });

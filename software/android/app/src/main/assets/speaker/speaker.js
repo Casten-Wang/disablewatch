@@ -6,6 +6,7 @@
   const emptyHistory = document.querySelector("#empty-history");
   const newCommand = document.querySelector("#new-command");
   const speech = document.querySelector("#speech");
+  const heardText = document.querySelector("#heard-text");
   const preview = document.querySelector("#preview");
   const cameraState = document.querySelector("#camera-state");
   const settingsButton = document.querySelector("#open-settings");
@@ -16,6 +17,10 @@
   const talk = document.querySelector("#talk-btn");
   const precise = document.querySelector("#precise-btn");
   const app = window.PhoneApp;
+  const cues = VoiceGuide.words;
+  const guide = VoiceGuide.create(() => announce.checked);
+  const checkLighting = VoiceGuide.lightingMonitor();
+  let link = "initial";
   if (app) {
     const connection = document.querySelector("#connection-btn");
     connection.hidden = false;
@@ -33,6 +38,11 @@
     generation: 0, polling: 0, timer: null, frameTag: "", frameUrl: "", lastTag: "", lastResult: null,
   };
   const RESULT_LIMIT = 145000;
+  preview.addEventListener("load", () => {
+    if (state.mode !== "live" || preview.hidden) return;
+    const warning = checkLighting(preview);
+    if (warning) { show(warning); guide.say(warning); }
+  });
 
   try {
     announce.checked = localStorage.getItem("seenext-web-announce") !== "off";
@@ -83,6 +93,7 @@
   }
 
   function stopSpeech() {
+    guide.cancel();
     if (app) app.stopSpeech();
     else window.speechSynthesis?.cancel();
   }
@@ -92,6 +103,7 @@
     if (settings.open) speech.textContent = "";
     if (output.textContent !== text) output.textContent = text;
     if (!aloud || !announce.checked || settings.open || document.hidden) return;
+    guide.cancel();
     if (app) {
       app.speak(text);
       return;
@@ -127,13 +139,17 @@
       state.lastResult = null;
       show("");
       setMode("live");
+      guide.say(cues.vision);
+      if (link === "missing" || link === "down") {
+        show("智能眼镜未连接，请检查眼镜电源和无线连接。", true);
+      }
       recognizeLive();
     } else if (state.mode === "live") {
       findPrecisely();
     }
   }
 
-  function stopVision() {
+  function stopVision(notify = true) {
     if (state.mode === "off") return;
     state.generation++;
     state.request?.abort();
@@ -143,7 +159,9 @@
     cancelRecording(false);
     stopSpeech();
     setMode("off");
+    checkLighting(null);
     show("");
+    if (notify) guide.say(cues.idle);
   }
 
   function direction(event, start) {
@@ -220,16 +238,20 @@
     }
     stopSpeech();
     const capture = { input, chunks: [], generation: state.generation };
+    heardText.hidden = true;
     state.recording = capture;
     setMode("voice");
     show("正在打开麦克风。");
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const cueFinished = guide.say(cues.voice);
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: {echoCancellation: true, noiseSuppression: true} });
       if (state.recording !== capture) {
         stopTracks(stream);
         return;
       }
       capture.stream = stream;
+      await cueFinished;
+      if (state.recording !== capture) return;
       const recorder = new MediaRecorder(stream);
       capture.recorder = recorder;
       recorder.ondataavailable = ({ data }) => {
@@ -243,7 +265,10 @@
         }
       };
       recorder.start();
-      capture.timer = setTimeout(finishRecording, 30000);
+      capture.timer = setTimeout(() => {
+        cancelRecording(false);
+        show(cues.timeout, true);
+      }, 30000);
       show(input === "activation" ? "正在听。说完请点提交语音。" : "正在听，松手提交。");
     } catch (error) {
       if (state.recording !== capture) return;
@@ -263,6 +288,7 @@
   function cancelRecording(report = true) {
     const capture = takeRecording();
     if (!capture) return;
+    guide.cancel();
     if (capture.recorder?.state === "recording") capture.recorder.stop();
     stopTracks(capture.stream);
     setMode("live");
@@ -273,6 +299,8 @@
     const capture = takeRecording();
     if (!capture) return;
     if (capture.recorder?.state !== "recording") {
+      guide.cancel();
+      stopTracks(capture.stream);
       setMode("live");
       show("麦克风就绪后，请再试一次。", true);
       return;
@@ -281,6 +309,7 @@
     setMode("sending");
     show("正在转写语音。");
     capture.recorder.stop();
+    guide.say(cues.afterVoice);
   }
 
   async function processRecording(capture) {
@@ -291,14 +320,15 @@
     state.request = controller;
     try {
       const audio = new Blob(capture.chunks, { type: capture.recorder.mimeType });
-      if (!audio.size) throw Error("没听清，请再说一次。");
+      if (!audio.size) throw Error(cues.silence);
       const wav = await toWav(audio);
       if (controller.signal.aborted) return;
       const result = await post("/transcribe", { body: wav, type: "audio/wav", timeout: 65000, controller });
       if (generation !== state.generation) return;
       const text = String(result.text || "").trim();
-      if (!text) throw Error("没听清，请再说一次。");
-      show("正在理解指令。");
+      if (!text) throw Error(cues.silence);
+      heardText.textContent = `听到：${text}`;
+      heardText.hidden = false;
       const answer = await confirm(controller, text);
       if (generation !== state.generation) return;
       addCommand(answer.command);
@@ -321,6 +351,7 @@
       source.connect(offline.destination);
       source.start();
       const samples = (await offline.startRendering()).getChannelData(0);
+      if (!VoiceGuide.hasSignal(samples)) throw Error(cues.silence);
       const buffer = new ArrayBuffer(44 + samples.length * 2);
       const bytes = new DataView(buffer);
       for (const [offset, text] of [[0, "RIFF"], [8, "WAVEfmt "], [36, "data"]]) {
@@ -354,7 +385,8 @@
     const request = new AbortController();
     const abort = () => request.abort();
     signal?.addEventListener("abort", abort, { once: true });
-    const timer = setTimeout(abort, timeout);
+    let timedOut = false;
+    const timer = setTimeout(() => { timedOut = true; abort(); }, timeout);
     try {
       const response = await fetch(path, { method: "POST", headers, body, signal: request.signal });
       if (response.status === 204) return null;
@@ -362,6 +394,7 @@
       if (!response.ok) throw Error(payload.error || "请求失败，请检查手机服务。");
       return payload;
     } catch (error) {
+      if (timedOut && path === "/transcribe") throw Error(cues.timeout);
       if (error.name === "AbortError" || error instanceof TypeError) {
         throw Error("手机服务未连接或响应超时，请再试一次。");
       }
@@ -386,14 +419,15 @@
     setMode("precise");
     stopSpeech();
     show("");
+    guide.say(cues.precise);
     const generation = state.generation;
     const controller = new AbortController();
     state.request = controller;
     try {
       const result = await confirm(controller);
-      if (generation === state.generation) acceptResult(result);
+      if (generation === state.generation) acceptResult(result, false, cues.afterPrecise);
     } catch (error) {
-      if (generation === state.generation) show(error.message, true);
+      if (generation === state.generation) show(`${error.message} ${cues.afterPrecise}`, true);
     } finally {
       resumeVision(generation);
     }
@@ -405,17 +439,19 @@
     setMode("live");
   }
 
-  function acceptResult(result, live = false) {
+  function acceptResult(result, live = false, ending = "") {
     if (result.frame) state.lastTag = result.frame;
     const line = String(result.speech || "").trim();
     if (!line || result.speak === false) {
-      if (!live) show("本次识别没有可播报的结果。");
+      if (!live) show(`本次识别没有可播报的结果。${ending}`, true);
       return;
     }
     const changed = line !== state.lastResult?.speech ||
       (result.risk_level === "high" && state.lastResult?.risk_level !== "high");
     state.lastResult = result;
-    show(line, !live || changed);
+    if (!live || result.risk_level === "high" || !guide.active) {
+      show(ending ? line + " " + ending : line, !live || changed);
+    }
   }
 
   function recognizeLive() {
@@ -469,6 +505,7 @@
       if (generation !== state.polling || response.status === 304) return;
       if (response.status === 204) {
         resetFrame("等待眼镜画面");
+        connectionLost("missing");
         return;
       }
       if (!response.ok) throw Error();
@@ -481,10 +518,27 @@
       preview.hidden = false;
       if (cameraState.textContent) cameraState.textContent = "";
       if (previous) URL.revokeObjectURL(previous);
+      if (link === "missing" || link === "down") show("眼镜连接已恢复，可继续操作。", true);
+      link = "connected";
     } catch {
-      if (generation === state.polling) resetFrame("手机服务未连接");
+      if (generation === state.polling) {
+        resetFrame("手机服务未连接");
+        connectionLost("down");
+      }
     } finally {
       clearTimeout(timeout);
+    }
+  }
+
+  function connectionLost(next) {
+    if (link === next) return;
+    const wasConnected = link === "connected";
+    link = next;
+    if (wasConnected) {
+      stopVision(false);
+      show("眼镜连接已断开，正在尝试重连。", true);
+    } else if (state.mode !== "off") {
+      show("智能眼镜未连接，请检查眼镜电源和无线连接。", true);
     }
   }
 
@@ -499,7 +553,7 @@
     state.polling++;
     clearTimeout(state.timer);
     state.pointer = null;
-    stopVision();
+    stopVision(false);
     resetFrame("等待眼镜画面");
   }
 
@@ -510,7 +564,7 @@
   window.addEventListener("pagehide", pause);
   if (app) window.addEventListener("phone-background", () => {
     state.pointer = null;
-    stopVision();
+    stopVision(false);
   });
   window.addEventListener("pageshow", (event) => {
     if (event.persisted && !document.hidden) {
@@ -520,5 +574,6 @@
   });
 
   setMode("off");
+  guide.init("seenext-hub-guide-v1", () => state.mode === "off");
   if (!document.hidden) poll(state.polling);
 })();
