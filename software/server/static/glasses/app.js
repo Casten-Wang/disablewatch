@@ -6,6 +6,9 @@
   const DEFAULT_QUESTION = "请判断当前是否安全，并告诉我目标在哪个方向。";
   const SAFETY = "朝前看，我说哪边、近不近。";
   const SILENCE_MS = 600;
+  const cues = VoiceGuide.words;
+  const guide = VoiceGuide.create();
+  const checkLighting = VoiceGuide.lightingMonitor();
   const MODE_LABELS = {
     idle: "待机",
     vision: "视觉识别",
@@ -100,6 +103,8 @@
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) {
       stopLiveTimer();
+      guide.cancel();
+      if (state.holding || state.recording || state.ending) exitToIdle({announce: false});
     } else if (state.running && state.mode === "vision" && !state.recording) {
       startLiveTimer(true);
     }
@@ -341,6 +346,7 @@
   }
 
   async function cancelTask() {
+    state.asrRequest?.abort();
     state.taskEpoch += 1;
     state.voiceTurn += 1;
     state.pendingSpeech = [];
@@ -490,6 +496,7 @@
   }
 
   function stopSpeak() {
+    guide.cancel();
     state.speakToken = (state.speakToken || 0) + 1;
     if (state.audio) {
       state.audio.pause();
@@ -513,12 +520,10 @@
       return false;
     }
     refreshHighlights();
+    if (announce) guide.say(cues.vision);
     startLiveTimer(false);
     await openMic({ announce: false });
     if (epoch !== state.mediaEpoch) return false;
-    if (announce && !state.recording && !state.lastResult) {
-      await speak("开始视觉识别。");
-    }
     return true;
   }
 
@@ -530,7 +535,7 @@
     hapticPulse(100);
     setStatus("已关闭识别", "上滑开始视觉识别。");
     setMicLine("语音待命（上滑开启后可用）", true);
-    if (announce) await speak("已关闭识别。");
+    if (announce) guide.say(cues.idle);
   }
 
   async function runPreciseConfirm() {
@@ -541,8 +546,14 @@
     stopLiveTimer();
     hapticPulse([35, 40, 35]);
     setStatus("精确确认", "正在精确确认眼前画面。");
+    guide.say(cues.precise);
     try {
-      await captureAndInfer("precise");
+      const announced = await captureAndInfer("precise");
+      if (announced === "silent" && state.running && state.mode === "precise") {
+        guide.say(cues.afterPrecise);
+      } else if (!announced && state.running && state.mode === "precise") {
+        await speak("精确确认失败，请重新对准目标。" + cues.afterPrecise);
+      }
     } finally {
       if (state.running && state.mode === "precise") {
         setMode("vision");
@@ -585,7 +596,7 @@
       return x > y ? (dx < 0 ? "left" : "right") : (dy < 0 ? "up" : "down");
     };
     const isBlockedControl = (target) => Boolean(target && target.closest &&
-      target.closest("#cancel-task, #reconnect-mic, #open-settings, #contact-help, #open-contact-settings, #resume-help, input, textarea, [role='dialog']"));
+      target.closest("#cancel-task, #reconnect-mic, #open-settings, #contact-help, #open-contact-settings, #resume-help, input, textarea, dialog, [role='dialog']"));
     const suppressClick = (gesture) => {
       suppressClickUntil = Date.now() + 400;
       suppressClickTarget = gesture.target;
@@ -604,9 +615,6 @@
       if (event.isPrimary === false || active || isBlockedControl(event.target)) return;
       active = {pointerId: event.pointerId, startX: event.clientX, startY: event.clientY,
         target: event.target, touch: event.touchAdapter, voiceActive: false, handled: false, voiceAt: 0};
-      if (!event.touchAdapter) {
-        try { screen.setPointerCapture(event.pointerId); } catch (error) { /* Window handles release. */ }
-      }
     };
     const trigger = (gesture, direction, held) => {
       if (!direction) return;
@@ -630,7 +638,13 @@
       if (!active || active.pointerId !== event.pointerId) return;
       const dx = event.clientX - active.startX, dy = event.clientY - active.startY;
       if (event.cancelable && (Math.abs(dx) > 5 || Math.abs(dy) > 5)) event.preventDefault();
-      if (!active.handled) trigger(active, directionOf(dx, dy), true);
+      const direction = directionOf(dx, dy);
+      if (active.handled || !direction) return;
+      trigger(active, direction, true);
+      // A tap must still deliver its click to the original button.
+      if (active.handled && !active.touch) {
+        try { screen.setPointerCapture(event.pointerId); } catch { /* Window handles release. */ }
+      }
     };
     const finish = (event) => {
       if (!active || active.pointerId !== event.pointerId) return;
@@ -639,7 +653,7 @@
       if (gesture.voiceActive) {
         if (event.cancelable) event.preventDefault();
         // A quick flick starts a sentence; holding still supports release-to-send.
-        if (Date.now() - gesture.voiceAt < 250 || !state.mediaRecorder) {
+        if (Date.now() - gesture.voiceAt < 250) {
           state.holdToRelease = false;
           showListening();
           if (state.recording && state.mediaRecorder) startSilenceWatch(state.stream);
@@ -712,6 +726,8 @@
 
   function stopAssist() {
     state.mediaEpoch += 1;
+    checkLighting(null);
+    state.asrRequest?.abort();
     state.running = false;
     state.pendingSpeech = [];
     stopLiveTimer();
@@ -765,6 +781,13 @@
     canvas.width = Math.max(1, Math.round(w * scale));
     canvas.height = Math.max(1, Math.round(h * scale));
     canvas.getContext("2d").drawImage(video, 0, 0, canvas.width, canvas.height);
+    if (mode === "live") {
+      const warning = checkLighting(canvas);
+      if (warning) {
+        setStatus("画面光线异常", warning);
+        guide.say(warning);
+      }
+    }
     return new Promise((resolve, reject) => {
       canvas.toBlob(
         (blob) => (blob ? resolve(blob) : reject(new Error("拍照失败"))),
@@ -825,17 +848,23 @@
         body,
         signal: controller.signal,
       });
-      if (res.status === 429) return;
+      if (res.status === 429) {
+        if (mode === "precise") throw new Error(cues.busy);
+        return;
+      }
       const payload = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(payload.detail || `识别失败 ${res.status}`);
       state.metrics = {capture_upload_reply_ms: Date.now() - captureAt, server: payload.timings || {}};
       if (Date.now() - captureAt > deadline || payload.expired) return;
-      if (epoch === state.taskEpoch && voiceTurn === state.voiceTurn && !state.recording && !state.helpOpen && !state.helpPaused) handlePayload(payload, mode);
+      if (epoch === state.taskEpoch && voiceTurn === state.voiceTurn && !state.recording && !state.helpOpen && !state.helpPaused) {
+        return handlePayload(payload, mode);
+      }
     } catch (error) {
       if (epoch === state.taskEpoch && voiceTurn === state.voiceTurn && !state.recording && mode === "precise") {
         const message = error.name === "AbortError" ? "这次看图超时，继续看新的画面。" : (error.message || "识别失败");
         setStatus("识别失败", message);
-        await speak(message);
+        await speak(state.mode === "precise" ? message + " " + cues.afterPrecise : message);
+        return true;
       }
     } finally {
       clearTimeout(requestTimer);
@@ -858,8 +887,11 @@
     state.metrics.response_received_at = Date.now();
     if (payload && payload.state_current === false) {
       const staleResult = payload.result || {};
-      if (payload.speak === true) speak(staleResult.speech || staleResult.action || "");
-      return;
+      if (payload.speak === true && (staleResult.speech || staleResult.action)) {
+        speak(staleResult.speech || staleResult.action);
+        return true;
+      }
+      return "silent";
     }
     if (!payload || payload.status === "error") {
       throw new Error((payload && payload.error) || "远程模型调用失败");
@@ -898,7 +930,7 @@
     let speech = wrapTaskSpeech(
       task.decision,
       mainTask,
-      (result && (result.speech || result.action)) || "请再试一次。"
+      (result && (result.speech || result.action)) || "未识别到有效内容，请调整镜头角度或靠近目标后重试。"
     );
     const urgent = result && result.risk_level === "high";
     const newWarning = urgent && help.warning(result);
@@ -930,12 +962,16 @@
       .filter(Boolean)
       .join(" · ");
     vibrate(risk);
+    const explicitConfirm = mode === "precise" && state.mode === "precise";
     if (speakNow && (newWarning || compactSpeech(speech) !== state.lastSpoken)) {
+      if (mode === "live" && guide.active && !urgent) return;
       state.lastSpeakAt = now;
       state.metrics.reply_to_speech_request_ms = Date.now() - now;
       state.lastSpoken = compactSpeech(speech);
-      speak(speech);
+      speak(explicitConfirm ? speech + " " + cues.afterPrecise : speech);
+      return true;
     }
+    return explicitConfirm ? "silent" : false;
   }
 
   function ensureAudioContext() {
@@ -978,6 +1014,8 @@
 
   function onKeyDown(event) {
     if (event.repeat) return;
+    if (event.target?.closest?.("dialog, [role='dialog'], input, textarea")) return;
+    if (["Space", "Enter"].includes(event.code) && event.target?.closest?.("button, a")) return;
     if (event.code === "Space") {
       event.preventDefault();
       if (state.recording) {
@@ -1063,6 +1101,15 @@
       videoStream.getTracks().forEach((track) => track.stop());
       return false;
     }
+    for (const track of videoStream.getVideoTracks()) {
+      track.addEventListener?.("ended", () => {
+        if (epoch !== state.mediaEpoch || !state.running || !state.stream?.getVideoTracks().includes(track)) return;
+        exitToIdle({announce: false});
+        const message = "摄像头连接已断开，请检查权限后重新上滑开启。";
+        setStatus("摄像头连接中断", message);
+        speak(message);
+      }, {once: true});
+    }
     if (state.stream) {
       state.stream.getVideoTracks().forEach((track) => track.stop());
       state.stream.getAudioTracks().forEach((track) => {
@@ -1108,12 +1155,12 @@
       return;
     }
     setMode("voice");
-    state.recording = true;
-    state.pressAt = Date.now();
     stopLiveTimer();
     stopSpeak();
-    showListening();
-    if (!(await openMic({ announce: true }))) {
+    const cueFinished = guide.say(cues.voice);
+    const micReady = await openMic({ announce: false });
+    if (state.holdToken !== token || !state.holding) return;
+    if (!micReady) {
       state.recording = false;
       state.holding = false;
       state.holdToRelease = false;
@@ -1124,22 +1171,28 @@
       startLiveTimer(true);
       return;
     }
-    if (!state.recording || state.holdToken !== token) return;
+    await cueFinished;
+    if (state.holdToken !== token || !state.holding) return;
+    state.recording = true;
+    state.pressAt = Date.now();
+    showListening();
     try {
       state.chunks = [];
       const audioTracks = state.stream.getAudioTracks().filter((track) => track.readyState === "live");
       if (!audioTracks.length) throw new Error("no-audio");
       const recordStream = new MediaStream(audioTracks);
-      const mime = MediaRecorder.isTypeSupported("audio/webm;codecs=opus") ? "audio/webm;codecs=opus" : "";
-      state.mediaRecorder = mime
-        ? new MediaRecorder(recordStream, { mimeType: mime })
-        : new MediaRecorder(recordStream);
-      state.mediaRecorder.ondataavailable = (event) => {
-        if (event.data && event.data.size) state.chunks.push(event.data);
-      };
-      state.mediaRecorder.start();
+      if (typeof MediaRecorder !== "undefined") {
+        const mime = MediaRecorder.isTypeSupported("audio/webm;codecs=opus") ? "audio/webm;codecs=opus" : "";
+        const recorder = mime ? new MediaRecorder(recordStream, { mimeType: mime }) : new MediaRecorder(recordStream);
+        const chunks = state.chunks;
+        recorder.ondataavailable = (event) => {
+          if (event.data?.size) chunks.push(event.data);
+        };
+        recorder.start();
+        state.mediaRecorder = recorder;
+      }
+      if (!startBrowserSpeech() && !state.mediaRecorder) throw new Error("no-recognizer");
       setMicLine("正在收音", true);
-      startBrowserSpeech();
       if (!state.holdToRelease) startSilenceWatch(recordStream);
       if (state.listenTimer) clearTimeout(state.listenTimer);
       state.listenTimer = setTimeout(() => {
@@ -1152,7 +1205,9 @@
       state.holdToken = null;
       releaseTalkButton();
       if (state.running) setMode("vision");
-      await speak("我听不见，请允许用麦克风。");
+      const message = error.message === "no-recognizer" ? "当前浏览器不支持语音识别，请更换浏览器。" : "无法开始录音，请检查麦克风后再试。";
+      setStatus("无法录音", message);
+      await speak(message);
       startLiveTimer(true);
     }
   }
@@ -1169,7 +1224,8 @@
       source.connect(offline.destination);
       source.start(0);
       const rendered = await offline.startRendering();
-      return pcmToWav(rendered.getChannelData(0), rate);
+      const samples = rendered.getChannelData(0);
+      return VoiceGuide.hasSignal(samples) ? pcmToWav(samples, rate) : null;
     } finally {
       audioCtx.close();
     }
@@ -1260,7 +1316,8 @@
   function startBrowserSpeech() {
     const Rec = window.SpeechRecognition || window.webkitSpeechRecognition;
     if (!Rec) return false;
-    const rec = new Rec();
+    let rec;
+    try { rec = new Rec(); } catch { return false; }
     rec.lang = "zh-CN";
     rec.continuous = true;
     rec.interimResults = true;
@@ -1268,11 +1325,15 @@
     rec._text = "";
     rec._prefix = "";
     rec.onresult = (event) => {
+      if (rec !== state.browserRec || !state.recording) return;
       rec._text = rec._prefix + Array.from(event.results)
         .map((item) => item[0].transcript)
         .join("")
         .trim();
-      if (rec._text) showHeard(rec._text);
+      if (rec._text) {
+        showHeard(rec._text);
+        rec._onLateText?.(rec._text);
+      }
     };
     rec.onend = () => {
       if (!state.recording || rec._stopRequested || state.browserRec !== rec) return;
@@ -1319,13 +1380,14 @@
 
   async function takeRecording() {
     const recorder = state.mediaRecorder;
+    const chunks = state.chunks;
     state.mediaRecorder = null;
     if (!recorder) return null;
     if (recorder.state === "inactive") {
-      return state.chunks.length ? new Blob(state.chunks, { type: recorder.mimeType || "audio/webm" }) : null;
+      return chunks.length ? new Blob(chunks, { type: recorder.mimeType || "audio/webm" }) : null;
     }
     return new Promise((resolve) => {
-      recorder.onstop = () => resolve(new Blob(state.chunks, { type: recorder.mimeType || "audio/webm" }));
+      recorder.onstop = () => resolve(new Blob(chunks, { type: recorder.mimeType || "audio/webm" }));
       try {
         recorder.stop();
       } catch (error) {
@@ -1335,6 +1397,7 @@
   }
 
   async function endTalk(silent) {
+    const starting = state.holding && !state.recording;
     state.holding = false;
     state.holdToken = null;
     stopSilenceWatch();
@@ -1343,43 +1406,76 @@
       state.listenTimer = null;
     }
     releaseTalkButton();
-    if (!state.recording || state.ending) return;
+    if (starting && state.mode === "voice") {
+      guide.cancel();
+      setMode(state.running ? "vision" : "idle");
+      if (state.running && !silent) guide.say(cues.afterVoice);
+      if (state.running) startLiveTimer(true);
+    }
+    if (state.ending) {
+      if (silent) {
+        state.voiceTurn += 1;
+        state.asrRequest?.abort();
+        await finishTalk(null);
+      }
+      return;
+    }
+    if (!state.recording) return;
     const voiceTurn = state.voiceTurn;
     const mediaEpoch = state.mediaEpoch;
+    const browser = state.browserRec;
     state.ending = true;
     setStatus("正在识别", "正在识别刚才的话。");
-    const browserText = await stopBrowserSpeech();
-    const blob = await takeRecording();
+    const stopped = Promise.all([stopBrowserSpeech(), takeRecording()]);
+    if (!silent && state.running && !state.helpOpen) guide.say(cues.afterVoice);
+    const [browserText, blob] = await stopped;
     if (voiceTurn !== state.voiceTurn || mediaEpoch !== state.mediaEpoch) return;
     if (silent) {
       finishTalk(null);
       return;
     }
-    if (browserText) {
-      finishTalk(browserText);
+    const currentBrowserText = String(browser?._text || browserText || "").trim();
+    if (currentBrowserText) {
+      await finishTalk(currentBrowserText);
       return;
     }
     if (!blob || blob.size < 800) {
       finishTalk("");
       return;
     }
-    let wav;
+    // Recognition can report words after stop()'s grace period. Race that
+    // current-turn result against decoding/ASR, then submit only the winner.
+    let browserWon = false;
+    let acceptLateText;
+    const lateBrowserText = new Promise((resolve) => {
+      acceptLateText = (text) => {
+        if (voiceTurn !== state.voiceTurn || mediaEpoch !== state.mediaEpoch || !state.recording) return;
+        browserWon = true;
+        state.asrRequest?.abort();
+        resolve(text);
+      };
+      if (browser) browser._onLateText = acceptLateText;
+    });
+    const cloudText = async () => {
+      let wav;
+      try {
+        wav = await blobToWav(blob);
+      } catch (error) {
+        throw Object.assign(new Error("录音格式无法读取，请重试。"), {code: "audio_format"});
+      }
+      if (browserWon || voiceTurn !== state.voiceTurn || mediaEpoch !== state.mediaEpoch) return "";
+      return wav ? transcribeRecording(wav) : "";
+    };
     try {
-      wav = await blobToWav(blob);
-    } catch (error) {
-      if (voiceTurn !== state.voiceTurn || mediaEpoch !== state.mediaEpoch) return;
-      await reportSpeechFailure("audio_format", "录音格式无法读取，请重试。");
-      return;
-    }
-    if (voiceTurn !== state.voiceTurn || mediaEpoch !== state.mediaEpoch) return;
-    try {
-      const text = await transcribeRecording(wav);
+      const text = await Promise.race([lateBrowserText, cloudText()]);
       if (voiceTurn !== state.voiceTurn || mediaEpoch !== state.mediaEpoch) return;
       state.lastSpeechFailure = "";
       await finishTalk(text);
     } catch (error) {
       if (voiceTurn !== state.voiceTurn || mediaEpoch !== state.mediaEpoch) return;
       await reportSpeechFailure(error.code || "asr_network", error.message || "语音服务连接失败，请稍后重试。");
+    } finally {
+      if (browser?._onLateText === acceptLateText) browser._onLateText = null;
     }
   }
 
@@ -1387,12 +1483,25 @@
     const body = new FormData();
     body.append("audio", wav, "speech.wav");
     body.append("session_id", state.sessionId);
-    const res = await fetch(apiUrl("/asr"), { method: "POST", headers: headers(), body });
-    const payload = await res.json().catch(() => ({}));
+    const controller = new AbortController();
+    state.asrRequest = controller;
+    const timeout = setTimeout(() => controller.abort(), 12000);
+    let res, payload;
+    try {
+      res = await fetch(apiUrl("/asr"), { method: "POST", headers: headers(), body, signal: controller.signal });
+      payload = await res.json();
+    } catch (error) {
+      if (controller.signal.aborted) throw Object.assign(new Error(cues.timeout), {code: "asr_timeout"});
+      throw error;
+    } finally {
+      clearTimeout(timeout);
+      if (state.asrRequest === controller) state.asrRequest = null;
+    }
     if (!res.ok) {
       const detail = payload.detail;
-      const error = new Error(detail && typeof detail === "object"
-        ? detail.message || "语音识别服务暂时不可用。" : "语音识别服务暂时不可用，请稍后重试。");
+      const message = detail?.code === "asr_timeout" ? cues.timeout : detail?.code === "asr_no_speech" ? cues.silence
+        : res.status === 429 ? cues.busy : detail?.message || (typeof detail === "string" && detail) || "语音识别服务暂时不可用，请稍后重试。";
+      const error = new Error(message);
       error.code = detail && typeof detail === "object" ? detail.code : `asr_http_${res.status}`;
       throw error;
     }
@@ -1444,8 +1553,8 @@
         return;
       }
       if (!text) {
-        setStatus("没听清", "没听清，请再说一次。");
-        await speak("没听清，请再说一次。");
+        setStatus("未检测到语音", cues.silence);
+        await speak(cues.silence);
         if (voiceTurn !== state.voiceTurn || mediaEpoch !== state.mediaEpoch || state.recording) return;
         if (state.running) {
           setMode("vision");
@@ -1640,6 +1749,7 @@
   readStoredNotes();
   setMode("idle");
   setStatus("已关闭识别", "上滑开始视觉识别。");
+  guide.init("seenext-glasses-guide-v1", () => state.mode === "idle");
   if (assignedTask()) {
     enterVisionMode({ announce: false }).then(() => beginAssignedTask());
   }
