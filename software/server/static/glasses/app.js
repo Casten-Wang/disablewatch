@@ -615,9 +615,6 @@
       if (event.isPrimary === false || active || isBlockedControl(event.target)) return;
       active = {pointerId: event.pointerId, startX: event.clientX, startY: event.clientY,
         target: event.target, touch: event.touchAdapter, voiceActive: false, handled: false, voiceAt: 0};
-      if (!event.touchAdapter) {
-        try { screen.setPointerCapture(event.pointerId); } catch (error) { /* Window handles release. */ }
-      }
     };
     const trigger = (gesture, direction, held) => {
       if (!direction) return;
@@ -641,7 +638,13 @@
       if (!active || active.pointerId !== event.pointerId) return;
       const dx = event.clientX - active.startX, dy = event.clientY - active.startY;
       if (event.cancelable && (Math.abs(dx) > 5 || Math.abs(dy) > 5)) event.preventDefault();
-      if (!active.handled) trigger(active, directionOf(dx, dy), true);
+      const direction = directionOf(dx, dy);
+      if (active.handled || !direction) return;
+      trigger(active, direction, true);
+      // A tap must still deliver its click to the original button.
+      if (active.handled && !active.touch) {
+        try { screen.setPointerCapture(event.pointerId); } catch { /* Window handles release. */ }
+      }
     };
     const finish = (event) => {
       if (!active || active.pointerId !== event.pointerId) return;

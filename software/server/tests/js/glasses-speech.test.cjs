@@ -328,6 +328,30 @@ function dispatchPointer(h, type, x, y, target = h.node('surface')) {
   for (const listener of h.node('phone-screen').listeners.get(type) || []) listener(event);
 }
 
+test('mouse taps reach the camera and talk buttons while a swipe still captures the pointer', () => {
+  const h = harness();
+  const screen = h.node('phone-screen');
+  const captures = [];
+  screen.setPointerCapture = id => captures.push(id);
+  const dispatch = (type, target, x) => {
+    const event = {button: 0, pointerId: 1, pointerType: 'mouse', isPrimary: true, target,
+      clientX: x, clientY: 200, cancelable: true, preventDefault() {}};
+    for (const listener of screen.listeners.get(type)) listener(event);
+  };
+  for (const id of ['open-camera', 'talk-btn']) {
+    dispatch('pointerdown', h.node(id), 100);
+    dispatch('pointermove', h.node(id), 103);
+    dispatch('pointerup', h.node(id), 103);
+  }
+  assert.deepEqual(captures, []);
+  h.state.mode = 'vision';
+  const talk = h.node('talk-btn');
+  dispatch('pointerdown', talk, 100);
+  dispatch('pointermove', talk, 119);
+  dispatch('pointerup', talk, 119);
+  assert.deepEqual(captures, [1]);
+});
+
 function dispatchTouch(h,type,x,y,target=h.node('surface')) {
   const point={identifier:7,clientX:x,clientY:y};
   const event={target,changedTouches:[point],touches:type==='touchend'?[]:[point],cancelable:true,preventDefault(){}};

@@ -28,6 +28,7 @@ class MainActivity : Activity() {
     private var resetOnResume = false
     private var visible = false
     private var tts: TextToSpeech? = null
+    private var speechInitialized = false
     private var speechReady = false
     private var waitingSpeech: String? = null
     private var waitingGuide: String? = null
@@ -99,6 +100,7 @@ class MainActivity : Activity() {
         }
         home.addJavascriptInterface(AppControls(), "PhoneApp")
         tts = TextToSpeech(this) { code ->
+            speechInitialized = true
             if (!isDestroyed && code == TextToSpeech.SUCCESS) {
                 speechReady = tts?.setLanguage(Locale.SIMPLIFIED_CHINESE)?.let { it >= 0 } == true
                 tts?.setSpeechRate(0.92f)
@@ -107,10 +109,18 @@ class MainActivity : Activity() {
                     override fun onDone(id: String?) = guideDone(id)
                     @Deprecated("Required by Android") override fun onError(id: String?) = guideDone(id)
                 })
-                waitingSpeech?.let { if (visible && speechReady) tts?.speak(it, TextToSpeech.QUEUE_FLUSH, null, waitingGuide ?: "result") }
             }
+            val pendingText = waitingSpeech
+            val pendingId = waitingGuide
             waitingSpeech = null
             waitingGuide = null
+            if (visible && speechReady && pendingText != null) {
+                if (tts?.speak(pendingText, TextToSpeech.QUEUE_FLUSH, null, pendingId ?: "result") != TextToSpeech.SUCCESS) {
+                    guideDone(pendingId)
+                }
+            } else {
+                guideDone(pendingId)
+            }
         }
         home.loadUrl(origin.toString())
     }
@@ -125,6 +135,8 @@ class MainActivity : Activity() {
                 val id = "guide-$number"
                 if (speechReady) {
                     if (tts?.speak(text.take(400), TextToSpeech.QUEUE_FLUSH, null, id) == TextToSpeech.ERROR) guideDone(id)
+                } else if (speechInitialized) {
+                    guideDone(id)
                 } else {
                     waitingSpeech = text.take(400)
                     waitingGuide = id
@@ -210,7 +222,7 @@ class MainActivity : Activity() {
 
     @Deprecated("Handles the in-page dialog on supported Android versions")
     override fun onBackPressed() {
-        home.evaluateJavascript("(() => { const d = document.querySelector('dialog[open]'); if (d) d.close(); return !!d; })()") {
+        home.evaluateJavascript("(() => { const d = document.querySelector('#voice-guide[open]') || document.querySelector('dialog[open]'); if (d) d.close(); return !!d; })()") {
             if (it != "true" && !isFinishing) finish()
         }
     }
