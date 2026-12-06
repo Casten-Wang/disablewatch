@@ -674,3 +674,124 @@ test('new danger interrupts a held live response and is not prefixed with search
   h.handlePayload({status:'ok',speak:true,result:{speech:'注意，先停下。前方有台阶。',risk_level:'high',obstacles:['台阶'],direction:'正前方'},task:{}},'precise');
   assert.equal(spoken.length,1);
 });
+
+test('monitor pauses polling after 401 and resumes when save-token is clicked', async () => {
+  const nodes = new Map();
+  let saveClick;
+  let intervalFn;
+  let pollingRequests = 0;
+  let valid = false;
+  const node = id => {
+    if (!nodes.has(id)) nodes.set(id, {value: '', classList: {toggle() {}},
+      addEventListener(type, fn) { if (id === 'save-token' && type === 'click') saveClick = fn; },
+      querySelectorAll: () => []});
+    return nodes.get(id);
+  };
+  const html = fs.readFileSync(path.join(__dirname, '../../static/monitor/index.html'), 'utf8');
+  vm.runInNewContext(html.match(/<script>([\s\S]*?)<\/script>/)[1], {
+    document: {getElementById: node},
+    localStorage: {getItem: () => '', setItem() {}},
+    URL: {createObjectURL: () => 'blob:preview', revokeObjectURL() {}},
+    setInterval(fn) { intervalFn = fn; },
+    fetch: async (url) => {
+      pollingRequests++;
+      if (!valid) return {ok: false, status: 401, json: async () => ({detail: 'unauthorized'})};
+      return {ok: true, status: 200, json: async () => url.includes('events') ? {events: []} : {}};
+    },
+  });
+  await new Promise(setImmediate);
+  assert.equal(pollingRequests, 2);
+  assert.match(node('auth-status').textContent, /密码/);
+  intervalFn();
+  await new Promise(setImmediate);
+  assert.equal(pollingRequests, 2);
+  valid = true;
+  node('monitor-token').value = 'ok-secret';
+  saveClick();
+  await new Promise(setImmediate);
+  assert.equal(pollingRequests, 4);
+  assert.equal(node('auth-status').textContent, '');
+});
+
+test('voice-guide scales watchdog timeout beyond 3000ms for longer lighting cues', () => {
+  const timers = [];
+  const ctx = {
+    window: {addEventListener() {}, speechSynthesis: {cancel() {}, speak() {}}},
+    document: {hidden: false},
+    SpeechSynthesisUtterance: class { constructor(text) { this.text = text; } },
+    setTimeout(fn, delay) { timers.push({fn, delay}); return timers.length; },
+    clearTimeout() {},
+  };
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../../static/glasses/shared/voice-guide.js'), 'utf8'), ctx);
+  const guide = ctx.VoiceGuide.create(() => true);
+  guide.say(ctx.VoiceGuide.words.dark);
+  assert.ok(timers[0].delay > 6000, `expected timeout > 6000ms, got ${timers[0].delay}`);
+});
+
+test('SOS from idle restores idle mode, clears stream tracks, and exitToIdle clears stale meta', async () => {
+  const h = harness();
+  h.readyMedia();
+  h.state.stream.getTracks = () => [];
+  h.state.running = true;
+  h.node('meta').textContent = '未确定 · 无法判断';
+  await h.exitToIdle({announce: false});
+  assert.equal(h.node('meta').textContent, '');
+
+  h.help.save('家人', '13800138000');
+  let stoppedTracks = 0;
+  h.setGetUserMedia(async () => ({
+    getAudioTracks: () => [{readyState: 'live', stop() { stoppedTracks++; }}],
+    getVideoTracks: () => [],
+    getTracks: () => [{stop() { stoppedTracks++; }}],
+  }));
+  h.requestHelp();
+  await h.beginTalk({holdToRelease: false});
+  assert.equal(h.state.mode, 'voice');
+  h.closeHelp();
+  assert.equal(h.state.mode, 'idle');
+  assert.equal(h.state.stream, null);
+  assert.ok(stoppedTracks >= 1);
+});
+
+test('phone page extracts message from structured ASR error object', async () => {
+  const nodes = new Map();
+  let clickHandler;
+  const node = id => {
+    if (!nodes.has(id)) nodes.set(id, {
+      value: '', textContent: '', hidden: false, disabled: false,
+      classList: {add() {}, remove() {}, toggle() {}},
+      addEventListener(type, fn) { if (id === 'talk' && type === 'click') clickHandler = fn; },
+    });
+    return nodes.get(id);
+  };
+  let rec;
+  class MockMediaRecorder {
+    static isTypeSupported() { return true; }
+    constructor() { this.mimeType = 'audio/webm'; rec = this; }
+    start() {}
+    stop() { this.onstop(); }
+  }
+  const phoneSrc = fs.readFileSync(path.join(__dirname, '../../static/phone/app.js'), 'utf8');
+  vm.runInNewContext(phoneSrc, {
+    document: {getElementById: node},
+    location: {origin: 'https://example.test'},
+    localStorage: {getItem: () => '', setItem() {}},
+    navigator: {mediaDevices: {getUserMedia: async () => ({getTracks: () => [{stop() {}}]})}},
+    window: {MediaRecorder: MockMediaRecorder, speechSynthesis: null},
+    MediaRecorder: MockMediaRecorder,
+    AudioContext: class { decodeAudioData() { throw new Error('skip'); } close() {} },
+    Blob: class {},
+    FormData: class { append() {} },
+    URL: {createObjectURL: () => '', revokeObjectURL() {}},
+    setTimeout: (fn) => { fn(); return 1; },
+    fetch: async (url) => url.endsWith('/asr')
+      ? {ok: false, status: 503, json: async () => ({detail: {code: 'asr_unavailable', message: '语音识别服务暂时不可用'}})}
+      : {ok: false, status: 500, json: async () => ({})},
+  });
+  clickHandler();
+  await new Promise(setImmediate);
+  clickHandler();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(node('subtitle').textContent, '语音识别服务暂时不可用');
+  assert.notEqual(node('subtitle').textContent, '[object Object]');
+});

@@ -140,6 +140,13 @@ async def _read_json(request: Request, limit: int = 65536, detail: str = "需要
     return payload
 
 
+def _token_fingerprint(token_id: str) -> str:
+    value = str(token_id or "").strip()
+    if not value or value == "anonymous":
+        return "anonymous"
+    return f"tok_{hashlib.sha256(value.encode('utf-8')).hexdigest()[:16]}"
+
+
 def _device_key(token_id: str, session_id: str) -> str:
     return f"{token_id}:{session_id}"
 
@@ -149,7 +156,7 @@ def _next_turn(key: str) -> int:
     return TURN_CLOCK[key]
 
 
-def _prune_session_maps(max_keys: int = 256) -> None:
+def _prune_session_maps(max_keys: int = 256, cancelled_turns: Optional[Dict[str, int]] = None) -> None:
     """Bound per-session in-memory state so long-running processes do not leak."""
     active = {
         key for locks in (INFER_LOCKS, SECOND_LOCKS, ASR_LOCKS)
@@ -161,13 +168,21 @@ def _prune_session_maps(max_keys: int = 256) -> None:
                 break
             if key not in active:
                 mapping.pop(key, None)
+                if mapping is TURN_CLOCK and cancelled_turns is not None:
+                    cancelled_turns.pop(key, None)
+    if cancelled_turns is not None and len(cancelled_turns) > max_keys:
+        for key in list(cancelled_turns):
+            if len(cancelled_turns) <= max_keys:
+                break
+            if key not in active and key not in TURN_CLOCK:
+                cancelled_turns.pop(key, None)
     for lock_map in (INFER_LOCKS, SECOND_LOCKS, ASR_LOCKS):
         if len(lock_map) <= max_keys:
             continue
         for k in list(lock_map.keys()):
             if len(lock_map) <= max_keys:
                 break
-            if not lock_map[k].locked():
+            if k not in active and not lock_map[k].locked():
                 lock_map.pop(k, None)
 
 
@@ -195,7 +210,7 @@ def _backup_profile(runner) -> str:
 def create_app(
     runner: MiniCPMOAccessibilityRunner,
     app_token: Optional[str] = None,
-    max_upload_bytes: int = DEFAULT_MAX_UPLOAD_BYTES,
+    max_upload_bytes: Optional[int] = None,
     asr_handler: Optional[ASRHandler] = None,
     task_store: Optional[TaskMemoryStore] = None,
     long_memory: Optional[LongMemoryService] = None,
@@ -207,7 +222,10 @@ def create_app(
         required_token = os.getenv("APP_TOKEN", "").strip()
     else:
         required_token = str(app_token).strip()
-    upload_limit = int(os.getenv("MAX_UPLOAD_BYTES", max_upload_bytes))
+    if max_upload_bytes is None:
+        upload_limit = int(os.getenv("MAX_UPLOAD_BYTES", DEFAULT_MAX_UPLOAD_BYTES))
+    else:
+        upload_limit = int(max_upload_bytes)
     asr_limit = int(os.getenv("MAX_ASR_BYTES", DEFAULT_MAX_ASR_BYTES))
     asr_service = asr_handler or _build_asr_handler(runner)
     memory_store = task_store or _build_task_store()
@@ -263,8 +281,9 @@ def create_app(
         authorization: str = Header(default=""),
     ):
         token_id = verify_token(x_app_token, authorization)
-        sid = (session_id or "").strip()[:128] or token_id
-        key = _device_key(token_id, sid)
+        token_tag = _token_fingerprint(token_id)
+        sid = (session_id or "").strip()[:128] or token_tag
+        key = _device_key(token_tag, sid)
         clear_task(sid, key, _next_turn(key))
         monitor.record_cancel(session_id=sid)
         return {"ok": True, "speech": "好，这个不找了。", "main_task": ""}
@@ -301,8 +320,8 @@ def create_app(
 
         req_started = time.perf_counter()
         image_meta = inspect_image_meta(content, image.content_type or "")
-        sid = (session_id or "").strip()[:128] or token_id
-        live_key = _device_key(token_id, sid)
+        sid = (session_id or "").strip()[:128] or _token_fingerprint(token_id)
+        live_key = _device_key(_token_fingerprint(token_id), sid)
         lock = INFER_LOCKS[live_key]
         spoken = str(spoken_text or "").strip()[:120]
         secondary = SECOND_LOCKS[live_key]
@@ -322,7 +341,7 @@ def create_app(
         await held.acquire()
         if spoken:
             NEXT_ROUTE[live_key] = "model1" if route == "model2" else "model2"
-        _prune_session_maps()
+        _prune_session_maps(cancelled_turns=cancelled_turns)
         try:
             turn = _next_turn(live_key)
             if spoken:
@@ -579,20 +598,22 @@ def create_app(
                     long_term.remember(uid, highlights)
                     if asking_past:
                         local_lines = long_term.list_highlights(uid)
-                        past_lines = local_lines or long_term.recall(
+                        past_lines = local_lines or await asyncio.to_thread(
+                            long_term.recall,
                             uid,
                             spoken,
                             revision.decision,
                             spoken,
                         )
-                        past = answer_recall(past_lines)
-                        for key in ("speech", "action"):
-                            result.parsed[key] = blend_recall(
-                                past,
-                                str(result.parsed.get(key) or ""),
-                            )
+                        past = sanitize_chat(answer_recall(past_lines))
+                        if safety.get("approved") is not False and result.parsed.get("risk_level") != "high":
+                            for key in ("speech", "action"):
+                                result.parsed[key] = blend_recall(
+                                    past,
+                                    str(result.parsed.get(key) or ""),
+                                )
                 if current and infer_mode == "live" and kind in {"task", "watch"} and result.parsed:
-                    live_key = _device_key(token_id, sid)
+                    live_key = _device_key(_token_fingerprint(token_id), sid)
                     prev = LIVE_LAST.get(live_key) or {}
                     result.parsed = stabilize_live_result(
                         result.parsed,
@@ -884,7 +905,7 @@ def create_app(
         question = str(body.get("question") or "").strip()[:200]
         notes = body.get("notes") if isinstance(body.get("notes"), list) else []
         memories = texts_for_question(question, notes)
-        speech = await asyncio.to_thread(runner.reply_from_notes, question, memories)
+        speech = sanitize_chat(await asyncio.to_thread(runner.reply_from_notes, question, memories))
         return {"speech": speech, "memories": memories, "stored_on": "phone"}
 
     @app.post("/journal/act")
@@ -902,7 +923,7 @@ def create_app(
         if looks_like_journal_question(text):
             notes = body.get("notes") if isinstance(body.get("notes"), list) else []
             memories = texts_for_question(text, notes)
-            speech = await asyncio.to_thread(runner.reply_from_notes, text, memories)
+            speech = sanitize_chat(await asyncio.to_thread(runner.reply_from_notes, text, memories))
             return {
                 "action": "ask",
                 "heard": text,
@@ -1024,10 +1045,10 @@ def parse_args():
     parser = argparse.ArgumentParser(description="看见下一步：独立应用 API 服务")
     parser.add_argument("--config", default=os.getenv("MODEL_CONFIG_PATH", "model_profiles.json"))
     parser.add_argument("--profile", default=os.getenv("MODEL_PROFILE", ""))
-    parser.add_argument("--api-url", default=os.getenv("MODEL_API_BASE_URL", ""))
+    parser.add_argument("--api-url", default="")
     parser.add_argument("--api-key", default="", help="建议改用 MODEL_API_KEY 环境变量。")
     parser.add_argument("--api-key-env", default="MODEL_API_KEY")
-    parser.add_argument("--model", default=os.getenv("MODEL_NAME", ""))
+    parser.add_argument("--model", default="")
     parser.add_argument("--timeout", default=None, type=int)
     parser.add_argument("--backend", default="api", choices=["api", "openai_compatible", "mock"])
     parser.add_argument("--mock", action="store_true")
@@ -1036,7 +1057,7 @@ def parse_args():
     parser.add_argument("--app-token", default=os.getenv("APP_TOKEN", ""), help="小程序业务口令")
     parser.add_argument(
         "--max-upload-bytes",
-        default=int(os.getenv("MAX_UPLOAD_BYTES", DEFAULT_MAX_UPLOAD_BYTES)),
+        default=None,
         type=int,
     )
     parser.add_argument("--ssl-certfile", default=os.getenv("SSL_CERTFILE", ""))

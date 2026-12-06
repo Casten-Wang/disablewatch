@@ -11,7 +11,7 @@ from typing import Any, Dict, Mapping, Optional
 
 # 与 prompts.py 中 ALLOWED_DIRECTIONS / ALLOWED_RISK_LEVELS 保持一致。
 DIRECTION_ORDER = ("左侧", "左前方", "正前方", "右前方", "右侧")
-KNOWN_DIRECTIONS = DIRECTION_ORDER + ("后方", "左后方", "右后方")
+KNOWN_DIRECTIONS = DIRECTION_ORDER
 UNKNOWN_DIRECTION = "未确定"
 RISK_ORDER = {"low": 0, "medium": 1, "high": 2}
 CONFIDENCE_UP = {"low": "medium", "medium": "high", "high": "high"}
@@ -112,7 +112,7 @@ def directions_conflict(a: Optional[str], b: Optional[str]) -> bool:
 
 def direction_from_text(text: str) -> str:
     value = str(text or "")
-    for item in ("左前方", "右前方", "左后方", "右后方", "正前方", "左侧", "右侧", "后方"):
+    for item in ("左前方", "右前方", "正前方", "左侧", "右侧"):
         if item in value:
             return item
     return UNKNOWN_DIRECTION

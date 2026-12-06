@@ -41,7 +41,8 @@ static const size_t MAX_JPEG_BYTES = 2000000;
 #define HREF_GPIO_NUM  7
 #define PCLK_GPIO_NUM  13
 
-static unsigned long nextFrameAt = 0;
+static unsigned long lastFrameAt = 0;
+static bool cameraReady = false;
 
 bool startCamera() {
   camera_config_t config = {};
@@ -75,6 +76,7 @@ bool startCamera() {
   if (!psramFound()) {
     config.frame_size = FRAMESIZE_QVGA;
     config.fb_count = 1;
+    config.grab_mode = CAMERA_GRAB_WHEN_EMPTY;
     config.fb_location = CAMERA_FB_IN_DRAM;
     Serial.println("没有 PSRAM。确认开发板选项里 PSRAM 是 OPI PSRAM。");
   }
@@ -139,16 +141,21 @@ void postFrame() {
 void setup() {
   Serial.begin(115200);
   delay(300);
-  if (!startCamera()) {
+  cameraReady = startCamera();
+  if (!cameraReady) {
     Serial.println("先核对 OV2640 引脚，再重新上电。");
   }
   connectWiFi();
-  nextFrameAt = millis();
+  lastFrameAt = millis() - FRAME_INTERVAL_MS;
 }
 
 void loop() {
+  if (!cameraReady) {
+    delay(200);
+    return;
+  }
   unsigned long now = millis();
-  if (now < nextFrameAt) return;
-  nextFrameAt = now + FRAME_INTERVAL_MS;
+  if (now - lastFrameAt < FRAME_INTERVAL_MS) return;
+  lastFrameAt = now;
   postFrame();
 }

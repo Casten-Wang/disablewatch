@@ -13,7 +13,7 @@ def apply_risk_alert(parsed):
         raw = [raw]
     obstacles = [str(x)[:12] for x in raw if str(x) not in {"无", "没有"}]
     description = "。".join(str(result.get(key) or "") for key in ("scene", "anchor", "speech"))
-    positive = "。".join(part for part in re.split(r"[。！？]", description) if not re.search(r"没有|没看到|未发现|未见|无障碍", part))
+    positive = "。".join(part for part in re.split(r"[，,。！？；;]", description) if not re.search(r"没有|没看到|未发现|未见|无障碍", part))
     for hazard in HAZARDS.findall(positive):
         if hazard not in obstacles:
             obstacles.append(hazard)
